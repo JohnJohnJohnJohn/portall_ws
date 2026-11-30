@@ -25,6 +25,7 @@ import pytest
 from deskpricer.pricing.american import price_american
 
 from _bsm_ref import bs_gamma as _bsm_gamma
+from _bsm_ref import sync_eval_date
 
 
 # ── Test cases ───────────────────────────────────────────────────────────────
@@ -44,6 +45,15 @@ CONTROL_CASE = dict(
 VALUATION_DATE = date(2026, 6, 10)
 GAMMA_REL_TOL = 1.00  # 100% rel tolerance vs BSM — binomial gamma is noisy; collapse is the only thing we must catch
 GAMMA_NOISE_FLOOR = 1e-4  # gamma below this is considered numerical noise
+
+
+@pytest.fixture(autouse=True)
+def _sync_eval_date():
+    """price_american is called directly, so QuantLib's global evaluation date
+    must be aligned to VALUATION_DATE (otherwise every reprice is an expired 0
+    and gamma reads 0.0)."""
+    with sync_eval_date(VALUATION_DATE):
+        yield
 
 
 @pytest.mark.parametrize("case,label", [

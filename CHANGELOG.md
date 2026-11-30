@@ -4,18 +4,136 @@
 
 ### Fixed
 
+#### Round-3 verification of the numerical-analysis remediation
+
+- **`/impliedvol` rejected `/greeks`' own price for rerouted Americans (HTTP
+  400)** — `/greeks` prices an American whose early-exercise right is
+  worthless (e.g. any zero-dividend call) on the exact closed form, but
+  `/impliedvol` inverted a ≥500-step tree whose discretisation error (−0.0108
+  on a plain ATM no-div call) exceeded the 0.1 % reprice tolerance. The IV
+  objective now applies the same reroute, so the two endpoints are
+  bit-identical and round-trip to the default Brent accuracy.
+- **American calls with `r < 0` were rerouted to the European closed form and
+  underpriced** — the reroute keyed on carry alone; Merton's condition also
+  needs `r ≥ 0` (a negative rate makes the strike liability accrete, so early
+  exercise is optimal deep ITM). Measured against a 5000-step tree: −0.7 % at
+  the money up to −9 % for low-vol ITM, and below intrinsic (37.05 vs 40.00).
+  Mirror image of the earlier put fix.
+- **American theta/charm in the (1, 1.5]-day band were silently wrong** — with
+  expiry at `valuation_date + 1` the one-day revalue built a zero-maturity tree
+  that priced at 0, reporting `theta = −price` and `charm = −delta` (theta
+  −25.0 on a put pinned at intrinsic 25). Now uses the same intrinsic fallback
+  as the ≤ 1-day branch and the European path.
+- **American IV lower bound is max(intrinsic, European floor)** — the previous
+  fix kept only the intrinsic leg, so a target between the two (calls with
+  carry < r, puts with carry > r) still reached the solver and returned the
+  generic "outside solver bounds" message — including the original finding #5
+  on the American path.
+- **American IV upper bound under negative rate/carry** (register #19) —
+  `upper = K` / `S` is only model-free for `r ≥ 0` / carry ≥ 0; legitimately
+  solvable prices above it were rejected. Upper bound is now
+  `max(K, K·df_r)` / `max(S, S·df_qb)`.
+- **`price = 0` returns a deterministic IV of 0** — the register documented
+  "IV = 0, boundary solution"; the solver actually returned 1e-06 (OTM call),
+  0.0334 (OTM put) or a 400 (American).
+- **HTTP 500 when `s / k` underflows** (registers #6/#8/#9 claim clean
+  responses) — `log(s / k)` raised `ValueError`, which is not a
+  `RuntimeError`, in `bsm_fast` and in the round-2 IV conditioning check.
+  20 of 192 probed extreme inputs returned 500; now 0.
+- **Cross-greeks lattice-noise warning fired on rerouted Americans** — the
+  default case for a zero-dividend call, where no lattice is built.
+- **Nine wall-clock-dependent tests** — direct engine calls with hard-coded
+  valuation dates and no QuantLib evaluation-date sync priced *expired*
+  options once today passed expiry (one failing since 2026-10-20, two more
+  failing whenever the file ran alone, six more due over the next year). A
+  session-wide fixture now restores the global evaluation date after every
+  test, so no test can pass on a date leaked by another.
+- **Ill-conditioning flag missed Americans sitting at their exercise value** —
+  the warning estimated a *BSM* vega for every path, which reads ≈0.07 for an
+  option worth exactly its immediate-exercise value (true vega 0), so such IVs
+  passed unflagged. Tree-priced Americans now report the lattice's own vega.
+- **MCP tool text still stated the old reroute rule** — `mcp_tools.py` told
+  agents "calls when q+b<=0; puts when |r|<=1e-8" after the code and the other
+  documents had been corrected; now matches (`r >= 0` / `r <= 0`).
+
+### Fixed
+
 - **IV no-arbitrage pre-check now matches the solver's day-grid T** — the
   pre-check previously discounted at the raw input `t` while the solver
   priced at the whole-day effective T; deep-ITM targets in that half-day gap
   passed the pre-check and failed with the generic "outside solver bounds"
-  message. They now fail with the informative lower-bound message.
+  message. They now fail with the informative lower-bound message, which also
+  quotes the day-grid T so the bound is reproducible by hand.
 - **American IV lower bound is now the undiscounted intrinsic (K−S / S−K)**
   — targets below immediate-exercise value (e.g. stale settlement prints)
   are rejected up front with "below the no-arbitrage lower bound <intrinsic>"
   instead of the generic solver-bounds error.
 
+### Changed
+
+- **`steps` is one parameter with one default on every endpoint: 500, used as
+  given (owner decision)** — `/greeks`, `/portfolio/greeks` and
+  `/pnl_attribution` used to replace the default with an adaptive step count
+  chosen from time-to-expiry (100 steps at 2+ years, 2000 at 10 weeks), and
+  treated an explicit `steps=500` as "not overridden". `/impliedvol` always
+  used 500. A `/greeks` price inverted by a default IV solve was therefore off
+  by the lattice's own error (up to 0.03 vol-points). The adaptive picker, its
+  sentinel and the `meta.effective_steps` key that reported its choice are
+  removed, as is the interim "explicit steps below 500 are raised to 500" rule
+  in `/impliedvol`. Now a `/greeks` price inverts back to the input vol at the
+  default and at any explicit `steps`.
+  - Accuracy (American price vs a converged reference, 12-case golden set):
+    worst error 4.6e-3 → 1.6e-3. Better at 90+ days (the old default used only
+    200–811 steps there: 3.9e-3 → 1.5e-3 at 1 year); slightly worse at 7–30
+    days, where it used 2000 (≤ 1.8e-4 → ≤ 7.3e-4).
+  - Cost: ≈55 ms per American leg with full Greeks, flat across maturities
+    (was 6–13 ms at 1+ years, 750–785 ms at 5 weeks or less). A 500-leg
+    American book takes ≈23 s at the default against the 60 s task timeout;
+    `steps=1000` (≈92 s) exceeds it.
+  - A warning is logged when steps are likely insufficient: fewer than 100, or
+    fewer than 50 per year of maturity (the default beyond 10 years).
+  - Constants: `ADAPTIVE_STEPS_TARGET`, `ADAPTIVE_STEPS_MIN` and
+    `ADAPTIVE_STEPS_MAX` removed; `MIN_RECOMMENDED_STEPS` added.
+  - The American golden fixtures were re-validated against a converged
+    reference before being regenerated at the new default.
+- **American implied vol is solved on the requested lattice (owner decision)** —
+  QuantLib's `impliedVolatility()` ignores the engine set on the option: for
+  American exercise it substituted its own finite-difference engine on a
+  default 100×100 grid, so `engine` and `steps` had no effect on `implied_vol`
+  (they only changed `npv_at_iv`) and the result overstated IV by 0.02–0.09
+  vol-points. `/impliedvol` now runs its own Brent search over the requested
+  CRR/JR tree — the model `/greeks` uses — with **500 steps by default**.
+  Effects: `engine` and `steps`
+  change the answer; error against a converged reference drops to ≈0.01
+  vol-points for ATM 1–5-year options (≈0.03 for short-dated OTM); a
+  `/greeks` price inverted with the same engine and steps recovers the input
+  vol to ≤0.003 vol-points; `npv_at_iv` is a true residual. About 15 tree
+  builds per solve: ≈12 ms at 500 steps, ≈1.2 s at 5000 (the FD solve took
+  ≈7 ms regardless of `steps`). Two guards the lattice needs: the bracket is
+  capped where the tree's per-step jump stops being trustworthy — a price
+  above it gets a 400 naming the window and suggesting more steps (at 500
+  steps ≈560 %/√T, e.g. 250 % at 5 y, 102 % at 30 y) — and every returned
+  root is verified, because a non-finite objective inside the bracket can
+  make Brent return a value that is not a root.
+- American puts with `r ≤ 0` and non-negative carry now reroute to the closed
+  form (previously only `r ≈ 0`): the strike is worth more received later, so
+  the European put dominates early exercise at every node. Verified on 10,790
+  same-lattice comparisons: early-exercise premium exactly 0.
+
 ### Added
 
+- **`vega_at_iv` output on `/impliedvol`** (owner-approved schema addition) —
+  every response reports the option's vega at the solved vol per 1 vol-point,
+  the conditioning measure: IV error ≈ (price error) / `vega_at_iv`, so below
+  0.01 one cent of price noise moves the IV by more than a vol-point. Exact
+  for the closed form; for tree-priced Americans it is the lattice's own vega.
+  Additive and always present, so existing XML/JSON paths are unchanged.
+- **`european_fallback` argument on `/impliedvol`** (owner-approved schema
+  addition) — **default `false`**, so existing callers keep today's behaviour:
+  an American `price` below its immediate-exercise value is rejected (the 400
+  now also names this option). With `european_fallback=true`, a price that is
+  valid for a European option (e.g. a stale settlement print) is solved as a
+  European and the response is labelled `meta.fallback=european`.
 - **Ill-conditioned IV warning** — when vega at the solved IV falls below
   0.01 per 1 vol-point, a structured warning is logged (deep-ITM/OTM IVs
   carry no vol information; ~0.01 of price noise maps to >1 vol-point).
@@ -24,6 +142,18 @@
 
 ### Docs
 
+- `docs/numerical_analysis.md` — round-3 record: the American IV objective
+  corrected (QuantLib's `impliedVolatility` ignores the engine set on the
+  option — it was a built-in finite-difference engine on a default 100×100
+  grid, not the binomial), its measured accuracy, and its resolution on the
+  requested lattice including the lattice-validity and trustworthiness
+  windows (§4.8); register updated for every fix above.
+- `CONVENTIONS.md` §4.2 — new: how the IV solve works, the lattice window,
+  `vega_at_iv` and the European fallback.
+- `docs/api.md` — IV bounds, `price = 0`, reroute, lattice-solver and accuracy notes;
+  `verify_reprice` / `european_fallback` parameters, `vega_at_iv` and `meta.fallback`.
+- `docs/mcp_quickstart.md`, `README.md`, `docs/excel_usage.md` — the
+  `vega_at_iv` reliability check and the European fallback.
 - `docs/numerical_analysis.md` — full numerical record (accuracy, edge-case
   register); §4.3 corrected after re-measurement (deep-ITM "cancellation"
   was a probe T-grid artifact; double-precision CDF saturation is exact).
@@ -56,6 +186,10 @@
 
 ### Removed
 
+- `IV_SEED_VOL` — never a solver starting point (QuantLib's Brent starts at
+  the bracket midpoint), and with the quote-driven vol surface its value is no
+  longer read at all. New constants `IV_LATTICE_MIN_VOL_MARGIN` and
+  `IV_LATTICE_MAX_JUMP` describe the lattice IV bracket instead.
 - `pricing/european.py` (test-only QuantLib oracle) moved to
   `tests/_ql_european_ref.py`; unused `annual_business_days` /
   `count_business_days` helpers moved to `tests/_conventions_ref.py`.

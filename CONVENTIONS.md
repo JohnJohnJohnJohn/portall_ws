@@ -93,7 +93,7 @@ this document. In case of conflict, this file wins.
 |----------|-------|---------------------|-----------------|
 | `MIN_T_YEARS` | `1/365 ≈ 0.002740` | Floor to 1 calendar day to prevent BSM singularity | No |
 | `MAX_EXPIRY_T_DISCREPANCY` | `0.20` (20%) | Warning threshold for rounding error in `expiry_from_t` | No |
-| `DEFAULT_STEPS` | `500` | Binomial tree depth; balances accuracy vs. latency for American options | No |
+| `DEFAULT_STEPS` | `500` | Lattice steps used by every endpoint, as given. See §4.1 | No |
 | `DEFAULT_BUMP_SPOT_REL` | `0.01` (1%) | Relative spot bump for FD Greeks; large enough to clear noise, small enough for linearity | No |
 | `DEFAULT_BUMP_VOL_ABS` | `0.001` (0.1 vol-point) | Absolute vol bump; consistent with 0.1 vol-point market quoting granularity | No |
 | `DEFAULT_BUMP_RATE_ABS` | `0.001` (0.1 rate-point) | Absolute rate bump; consistent with central bank policy step granularity | No |
@@ -103,41 +103,40 @@ this document. In case of conflict, this file wins.
 | `IV_SOLVER_VOL_HI` | `5.0` (500%) | Upper vol bound; caps solver search space to financially plausible range | No |
 | `IV_SOLVER_VOL_LO_RETRY` | `1e-8` | Extended lower bound for root-not-bracketed retry | No |
 | `IV_SOLVER_VOL_HI_RETRY` | `10.0` (1000%) | Extended upper bound for retry; catches extreme distressed situations | No |
-| `IV_SEED_VOL` | `0.20` (20%) | Initial seed vol for solver; typical ATM equity starting point | No |
+| `IV_LATTICE_MIN_VOL_MARGIN` | `1.05` | Margin over `|r − q − b|·√(dt)` for the lower end of a lattice IV bracket; CRR is undefined ("negative probability") at or below that edge. See §4.2 | No |
+| `IV_LATTICE_MAX_JUMP` | `0.25` | Largest per-step log-jump `σ·√(dt)` the IV solver evaluates on a lattice. Past ~0.15 the lattice's own error grows quickly and its price eventually stops rising in σ. See §4.2 | No |
 | `IV_TOLERANCE_MULTIPLIER_ANALYTIC` | `10` | Multiplier on `accuracy` for reprice tolerance; tight because closed-form has no discretisation noise | No |
-| `IV_TOLERANCE_MULTIPLIER_TREE` | `50` | Multiplier for tree engine; relaxed to absorb binomial discretisation error | No |
+| `IV_TOLERANCE_MULTIPLIER_TREE` | `50` | Multiplier for the lattice reprice check; relaxed because the lattice price is only piecewise-smooth in σ, so Brent can stop further from its root | No |
 | `IV_HIGH_VOL_WARNING_THRESHOLD` | `2.0` (200%) | Log warning above this IV; indicates likely data-quality issue | No |
 | `IV_LOW_VEGA_WARNING_THRESHOLD` | `0.01` (per 1 vol-point) | Log warning when vega at the solved IV is below this; the inversion is ill-conditioned (≈0.01 of price noise ⇒ >1 vol-point of IV error) | No |
 | `AMERICAN_CROSS_GREEKS_MIN_STEPS` | `2000` | Below this step count, American cross-greeks (esp. volga) are lattice-noise dominated; a warning is logged | No |
 | `IV_REPRICE_RELATIVE_TOLERANCE` | `0.001` (0.1%) | Relative tolerance floor for IV reprice check on high-nominal underlyings | No |
 | `VOL_BUMP_CAP_FACTOR` | `0.5` (50%) | Cap vol bump at 50% of current vol to ensure `v − h_v > 0` always holds | No |
-| `AMERICAN_EUROPEAN_EQUIVALENCE_ABS_TOL` | `1e-8` | Absolute tolerance for the American→European reroute: calls reroute when `q+b ≤ tol`; puts reroute when `|r| ≤ tol` and `q+b ≥ -tol` | No |
+| `AMERICAN_EUROPEAN_EQUIVALENCE_ABS_TOL` | `1e-8` | Absolute tolerance for the American→European reroute: calls reroute when `q+b ≤ tol` **and** `r ≥ -tol` (Merton); puts reroute when `r ≤ tol` **and** `q+b ≥ -tol`. Both legs are required — with `r < 0` a call's strike liability accretes and early exercise is optimal | No |
 | `IV_SOLVER_DEFAULT_ACCURACY` | `1e-4` | Default Brent solver accuracy for IV root finding; tighter than QuantLib's own default to minimise reprice residual | No |
 | `IV_SOLVER_MAX_ITERATIONS` | `1000` | Maximum Brent iterations; sufficient for all practical BSM IV searches | No |
 | `GAMMA_MIN_TICKS` | `3` | Number of CRR/JR lattice ticks the gamma bump spans when widened. See §4.1 for details | No |
 | `GAMMA_NOISE_FLOOR` | `1e-4` | Gamma values below this threshold are treated as numerical noise by the runtime collapse detector | No |
 | `RICHARDSON_MAX_STEPS` | `5000` | Upper bound on the 2N-step Richardson extrapolation for theta/charm. See §4.1 | No |
-| `ADAPTIVE_STEPS_TARGET` | `200` | Target binomial steps per year of maturity, used by the adaptive step picker. See §4.1 | No |
-| `ADAPTIVE_STEPS_MIN` | `100` | Lower bound for adaptive step count | No |
-| `ADAPTIVE_STEPS_MAX` | `2000` | Upper bound for adaptive step count | No |
+| `MIN_RECOMMENDED_STEPS` | `100` | Below this absolute step count a warning is logged (gamma/theta accuracy degrades regardless of maturity). See §4.1 | No |
 | `INSUFFICIENT_STEPS_WARNING_THRESHOLD` | `50.0` | Min recommended steps per year; below this a warning is logged | No |
 
 ## 4.1 Numerical Methods
 
-### Adaptive step count (American options)
+### Step count (American options)
 
-When the caller leaves `steps` at the schema default (`DEFAULT_STEPS = 500`),
-the engine picks a more appropriate value based on time-to-expiry:
+`steps` is the lattice step count actually built — one parameter with one meaning on
+every endpoint (`/greeks`, `/portfolio/greeks`, `/impliedvol`, `/pnl_attribution`), with a
+flat default of `DEFAULT_STEPS = 500`.  An explicit value is used as given, so a
+`/greeks` price and an `/impliedvol` solve always share a lattice.
 
-```
-effective_steps = clamp(ADAPTIVE_STEPS_TARGET / max(t, 0.05), ADAPTIVE_STEPS_MIN, ADAPTIVE_STEPS_MAX)
-```
+A warning is logged once per `(t, v, steps)` when the count is likely too low: below
+`MIN_RECOMMENDED_STEPS` (100) steps, or fewer than `INSUFFICIENT_STEPS_WARNING_THRESHOLD`
+(50) steps per year of maturity — which the default reaches beyond 10 years.
 
-Long-dated options converge with fewer steps; short-dated options need more to
-resolve the payoff kink near expiry.  At T=1yr the engine uses 200 steps
-(faster); at T=0.1yr it uses 2000 steps (more accurate).  When the caller
-supplies an explicit `steps` value, it is respected as-is.  The chosen value is
-echoed in `meta.effective_steps` when it differs from the requested value.
+Measured at the 500-step default (ATM American put, r = 5 %, q = 1 %): ≈55 ms per leg with
+full Greeks, flat across maturities.  Price error against a converged reference: ≤ 4.3e-4
+at 7–30 days, ≤ 1.2e-3 at 90 days, ≤ 1.5e-3 at 1 year.
 
 ### Gamma sub-tick widening
 
@@ -161,6 +160,54 @@ charm_richardson = 2 × charm(2N) - charm(N)
 
 This is automatically applied when 2N stays within `RICHARDSON_MAX_STEPS` (5000).
 At 500 steps the effective accuracy is comparable to a raw 2000-step tree.
+
+## 4.2 Implied Volatility Solve
+
+`/impliedvol` inverts the same model that prices the option:
+
+- **Europeans and rerouted Americans** — QuantLib's `VanillaOption.impliedVolatility()`,
+  whose built-in engine for European exercise is the analytic one.
+- **Other Americans** — DeskPricer's own Brent search over the requested `binomial_crr` /
+  `binomial_jr` engine.  QuantLib's `impliedVolatility()` is *not* used here: for American
+  exercise it silently substitutes a default-grid finite-difference engine and ignores the
+  engine set on the option, so `engine` / `steps` would have no effect on the result.
+
+`steps` is the same parameter as on `/greeks` (§4.1): the lattice actually built, 500 by
+default — so a `/greeks` price inverted with the same `steps` recovers the input vol.  A
+solve costs about 15 tree builds: ≈12 ms at 500 steps, ≈45 ms at 1000, ≈0.2 s at 2000,
+≈1.2 s at 5000.  `npv_at_iv` is repriced on the very lattice that was inverted, so it is a
+true residual.
+
+**Lattice window.**  A binomial tree is defined only on an interval of volatility, and is only
+trustworthy in part of it.  Both are governed by the per-step log-jump `σ·√(dt)`, `dt = T/steps`:
+
+| region | behaviour | solver response |
+|---|---|---|
+| σ below ≈ `|r − q − b|·√(dt)` | CRR throws "negative probability" | lower bracket = `IV_LATTICE_MIN_VOL_MARGIN × |r − q − b|·√(dt)` |
+| per-step jump up to ≈ 0.15 | lattice error ≲ 0.1 % of price | — |
+| per-step jump 0.15 … `IV_LATTICE_MAX_JUMP` (0.25) | error grows to ≈ 1–4 % where early exercise is active | solved, with that accuracy |
+| per-step jump above `IV_LATTICE_MAX_JUMP` | error of several %; the price can even fall as σ rises | bracket capped; a price needing higher vol is refused with the window in the message |
+
+At 500 steps the cap is ≈ 560 %/√T — 250 % at 5 years, 102 % at 30 — and widens with √steps.
+Two boundary cases solve to the lattice's minimum vol rather than erroring: an American priced
+exactly at its early-exercise value (any vol up to the exercise threshold gives that price), and
+a near-zero price on an OTM option.
+
+**`vega_at_iv`.**  Every `/impliedvol` response reports the option's vega at the solved vol, per
+1 vol-point.  It is the conditioning measure: IV error ≈ (price error) / `vega_at_iv`, so a
+value below `IV_LOW_VEGA_WARNING_THRESHOLD` (0.01) means one cent of price noise moves the IV by
+more than a vol-point.  Exact for the closed form.  For tree-priced Americans it is the lattice's
+own vega (central difference, `DEFAULT_BUMP_VOL_ABS` bump, forward difference where the down-bump
+falls below the lattice minimum) — a BSM estimate would report ~0.07 for an option sitting at its
+exercise value, whose true vega is 0.  The same number drives the `ill-conditioned` log warning.
+
+**European fallback (`european_fallback`, default false).**  An American price below its
+immediate-exercise value is an arbitrage and is rejected (400).  If that price is valid for a
+*European* option — the usual cause is a settlement print taken against a stale spot — the caller
+may set `european_fallback=true`: the price is then solved as a European (closed form) and the
+response is labelled `meta.fallback=european`; `inputs.european_fallback` echoes the request.
+The label appears only when the fallback actually fired; a price valid for the American solves
+normally, and a price below even the European floor is still rejected.
 
 ***
 

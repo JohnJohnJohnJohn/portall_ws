@@ -30,7 +30,13 @@ class TestEquivalenceDetection:
             ("call", 0.05, 0.02, -0.02, True),
             ("put", 0.0, 0.0, 0.0, True),
             ("put", 0.05, 0.0, 0.0, False),
-            ("put", -0.01, 0.0, 0.0, False),
+            # r <= 0 with non-negative carry: the strike is worth more received
+            # later, so the European put dominates early exercise everywhere.
+            ("put", -0.01, 0.0, 0.0, True),
+            ("put", -0.01, 0.0, -0.02, False),
+            # r < 0 inverts Merton's condition for calls (strike liability accretes).
+            ("call", -0.01, 0.0, 0.0, False),
+            ("call", -0.01, 0.0, -0.05, False),
         ],
     )
     def test_equivalence_rules(self, option_type, r, q, b, expected):
@@ -98,6 +104,19 @@ class TestAmericanReroutePricing:
                     "option_type": "put",
                 },
                 id="itm_put_zero_rate",
+            ),
+            pytest.param(
+                {
+                    "s": 100.0,
+                    "k": 110.0,
+                    "t": 2.0,
+                    "r": -0.01,
+                    "q": 0.0,
+                    "b": 0.0,
+                    "v": 0.25,
+                    "option_type": "put",
+                },
+                id="itm_put_negative_rate",
             ),
         ],
     )

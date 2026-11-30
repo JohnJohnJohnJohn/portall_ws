@@ -259,11 +259,20 @@ class ImpliedVolRequest(_VanillaOptionCoreBase):
         description="If False, skip the post-solver NPV reprice verification. "
         "Useful for exotic or illiquid options where QuantLib round-trip noise exceeds tolerance.",
     )
+    european_fallback: bool = Field(default=False, description=(
+        "American style only: if the price is below the American no-arbitrage floor but valid for a "
+        "European option (e.g. a stale settlement print), solve it as a European; meta.fallback=european."))
 
 
 class ImpliedVolOutput(BaseModel):
     implied_vol: float
     npv_at_iv: float
+    vega_at_iv: float | None = Field(description=(
+        "Vega at the solved implied_vol per 1 vol-point (the greeks' vega unit). IV error scales as "
+        "(price noise)/vega_at_iv: below ~0.01 one cent of price noise moves the IV by more than a "
+        "vol-point, so it carries no vol information. None where it cannot be evaluated."))
+    fallback: str | None = Field(
+        default=None, description="Transport only: 'european' when the labelled fallback was used; moved to meta.")
 
 
 class PnLAttributionGETRequest(_EngineDefaultsMixin, _BumpParamsMixin, BaseModel):

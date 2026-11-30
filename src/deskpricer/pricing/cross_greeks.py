@@ -11,14 +11,14 @@ from deskpricer.pricing.constants import (
     DEFAULT_BUMP_SPOT_REL,
     DEFAULT_BUMP_VOL_ABS,
     DEFAULT_STEPS,
-    MIN_T_YEARS,
     VOL_BUMP_CAP_FACTOR,
 )
 from deskpricer.pricing.conventions import (
     DEFAULT_CALENDAR,
     CalendarLiteral,
 )
-from deskpricer.pricing.engine import price_vanilla_npv, resolve_effective_steps
+from deskpricer.pricing.engine import price_vanilla_npv
+from deskpricer.pricing.equivalence import american_is_european_equivalent
 from deskpricer.schemas import EngineLiteral
 
 
@@ -84,16 +84,16 @@ def compute_cross_greeks(
             field="bump_vol_abs",
         )
 
-    if style == "american" and engine != "analytic":
-        eff_steps = resolve_effective_steps("american", max(t, MIN_T_YEARS), v, steps)
-        if eff_steps < AMERICAN_CROSS_GREEKS_MIN_STEPS:
-            logging.getLogger("deskpricer").warning(
-                "American cross-greeks with steps=%d (< %d): volga is lattice-noise "
-                "dominated and may be off by orders of magnitude; use the result as "
-                "indicative only or raise steps.",
-                eff_steps,
-                AMERICAN_CROSS_GREEKS_MIN_STEPS,
-            )
+    # Lattice-noise warning only when a lattice is built: rerouted Americans use the closed form.
+    if (style == "american" and engine != "analytic" and steps < AMERICAN_CROSS_GREEKS_MIN_STEPS
+            and not american_is_european_equivalent(option_type, r, q, b)):
+        logging.getLogger("deskpricer").warning(
+            "American cross-greeks with steps=%d (< %d): volga is lattice-noise "
+            "dominated and may be off by orders of magnitude; use the result as "
+            "indicative only or raise steps.",
+            steps,
+            AMERICAN_CROSS_GREEKS_MIN_STEPS,
+        )
 
     ds = s * bump_spot_rel
     if ds <= 0.0 or not math.isfinite(ds):

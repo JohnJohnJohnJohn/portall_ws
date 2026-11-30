@@ -10,30 +10,12 @@ MAX_EXPIRY_T_DISCREPANCY: float = 0.20
 """CONVENTIONS.md §4: 20% round-trip discrepancy warning threshold in expiry_from_t."""
 
 DEFAULT_STEPS: int = 500
-"""CONVENTIONS.md §4: Default binomial tree steps; balances accuracy vs. speed.
+"""CONVENTIONS.md §4.1: Default lattice steps on every endpoint — the value actually used,
+so /greeks and /impliedvol share one lattice by default."""
 
-Also the sentinel value used to detect "caller did not override steps" in
-engine.py:price_vanilla — when the request arrives with steps == DEFAULT_STEPS,
-the adaptive step logic is allowed to pick a more appropriate value based on
-time-to-expiry.  Callers who explicitly want 500 steps can set any other value
-(the adaptive path only triggers on the exact sentinel).
-"""
-
-ADAPTIVE_STEPS_TARGET: int = 200
-"""Target binomial steps per year of maturity, used by the adaptive step picker.
-
-Long-dated options need fewer steps to converge; short-dated options need
-more to resolve the payoff kink near expiry.  engine.py multiplies this by
-1/t (clamped to [ADAPTIVE_STEPS_MIN, ADAPTIVE_STEPS_MAX]) to pick a default
-step count that's both faster and more accurate than a fixed 500.
-"""
-
-ADAPTIVE_STEPS_MIN: int = 100
-"""Lower bound for adaptive step count."""
-
-ADAPTIVE_STEPS_MAX: int = 2000
-"""Upper bound for adaptive step count; also the threshold below which
-Richardson extrapolation (2N steps) stays within the 5000 schema cap."""
+MIN_RECOMMENDED_STEPS: int = 100
+"""CONVENTIONS.md §4.1: Below this absolute step count a warning is logged: gamma/theta
+accuracy degrades noticeably regardless of maturity."""
 
 INSUFFICIENT_STEPS_WARNING_THRESHOLD: float = 50.0
 """Minimum recommended steps per year of maturity; below this a warning is
@@ -66,14 +48,17 @@ IV_SOLVER_VOL_LO_RETRY: float = 1e-8
 IV_SOLVER_VOL_HI_RETRY: float = 10.0
 """CONVENTIONS.md §4: Extended 1000% upper bound for retry pass."""
 
-IV_SEED_VOL: float = 0.20
-"""CONVENTIONS.md §4: 20% seed vol; typical ATM equity starting point."""
+IV_LATTICE_MIN_VOL_MARGIN: float = 1.05
+"""CONVENTIONS.md §4.2: margin over |carry drift|*sqrt(dt) for a lattice IV bracket's lower end."""
+
+IV_LATTICE_MAX_JUMP: float = 0.25
+"""CONVENTIONS.md §4.2: largest per-step log-jump sigma*sqrt(dt) the IV solver evaluates on a lattice."""
 
 IV_TOLERANCE_MULTIPLIER_ANALYTIC: int = 10
 """CONVENTIONS.md §4: Analytic engine residual tolerance multiplier; tight because closed-form has no discretisation noise."""
 
 IV_TOLERANCE_MULTIPLIER_TREE: int = 50
-"""CONVENTIONS.md §4: Tree engine residual tolerance multiplier; relaxed for binomial discretisation error."""
+"""CONVENTIONS.md §4: Lattice IV residual tolerance multiplier; relaxed because the lattice price is only piecewise-smooth in vol."""
 
 IV_HIGH_VOL_WARNING_THRESHOLD: float = 2.0
 """CONVENTIONS.md §4: 200% IV warning threshold for data quality."""

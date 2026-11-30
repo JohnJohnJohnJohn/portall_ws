@@ -265,6 +265,12 @@ You observe a mid-market price of `6.50` for the same option and want the implie
 
 **Expected output:** `0.417484` (≈ 41.7 % vol)
 
+**Step 3 (recommended) — Guard against ill-conditioned marks.** Deep in- or out-of-the-money, a one-cent price error can move the IV by a whole vol-point. The response reports `vega_at_iv` for exactly this test; below `0.01` the IV carries no information:
+
+```excel
+=IF(VALUE(FILTERXML(WEBSERVICE(H2),"//outputs/vega_at_iv"))<0.01,"unreliable",VALUE(FILTERXML(WEBSERVICE(H2),"//outputs/implied_vol")))
+```
+
 ---
 
 ### Example 3: PnL Attribution
@@ -383,7 +389,7 @@ Excel receives XML by default. For JSON, send `Accept: application/json` or `?fo
 
 ## Limitations
 
-- **No FD engine** — closed-form BSM for Europeans and equivalent Americans; binomial CRR/JR for other Americans.
+- **Pricing engines** — closed-form BSM for Europeans and equivalent Americans; binomial CRR/JR for other Americans. Implied vol inverts the same engine the caller requests (binomial, 500 steps by default, for other Americans).
 - **Concurrent QuantLib via process pool** — default `min(4, cpu_count())` workers (`DESKPRICER_WORKERS`). Portfolio legs batch in a single worker call per request.
 - **Bounded bump ranges** — `bump_spot_rel` ≤ 0.1, `bump_vol_abs` ≤ 0.01, `bump_rate_abs` ≤ 0.01.
 - **No database or persistence** — all state is in-memory per-request.

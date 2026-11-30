@@ -215,11 +215,12 @@ def price_american(
 
     # Theta: P&L impact of one calendar day passing (forward-looking, negative for a long option).
     # Revalue with expiry shortened by 1 calendar day and subtract today's price.
-    # When the option has <= 1 calendar day left, fallback to intrinsic value.
+    # When expiry is valuation_date + 1 (t <= 1 day or the (1, 1.5]-day band): a zero-maturity tree
+    # prices at 0, so fall back to intrinsic (the European path's rule) instead of a revalue.
     # Richardson extrapolation (2*N steps combined with N steps to cancel the
     # leading O(1/N) binomial discretisation error) is applied to theta/charm
     # when N is small enough that doubling is still affordable.
-    if t <= MIN_T_YEARS:
+    if t <= MIN_T_YEARS or expiry_date <= ql_date + 1:
         price_t1 = max(s - k, 0.0) if option_type == "call" else max(k - s, 0.0)
         theta = price_t1 - price
         charm = 0.0

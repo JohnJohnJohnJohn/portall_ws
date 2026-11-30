@@ -8,14 +8,12 @@ from deskpricer.errors import UnsupportedCombinationError
 from deskpricer.pricing.american import _npv as american_npv, price_american
 from deskpricer.pricing.bsm_fast import price_european_bsm
 from deskpricer.pricing.constants import (
-    ADAPTIVE_STEPS_MAX,
-    ADAPTIVE_STEPS_MIN,
-    ADAPTIVE_STEPS_TARGET,
     DEFAULT_BUMP_RATE_ABS,
     DEFAULT_BUMP_SPOT_REL,
     DEFAULT_BUMP_VOL_ABS,
     DEFAULT_STEPS,
     INSUFFICIENT_STEPS_WARNING_THRESHOLD,
+    MIN_RECOMMENDED_STEPS,
     MIN_T_YEARS,
 )
 from deskpricer.pricing.conventions import (
@@ -34,22 +32,6 @@ ENGINE_MAP = {
 }
 
 
-def _adaptive_steps(t: float) -> int:
-    """Pick a binomial step count based on time-to-expiry ``t`` (years).
-
-    Long-dated options converge with fewer steps; short-dated options need more
-    to resolve the payoff kink near expiry.  The formula targets roughly
-    ``ADAPTIVE_STEPS_TARGET`` steps per year of maturity, clamped to
-    ``[ADAPTIVE_STEPS_MIN, ADAPTIVE_STEPS_MAX]``.  This is only used when the
-    caller did not explicitly override ``steps`` (i.e. left it at the schema
-    default ``DEFAULT_STEPS``).
-    """
-    # Floor t at 0.05 years (~18 days) so the formula doesn't explode for 0-DTE.
-    # Shorter options are already at the accuracy ceiling of the binomial model.
-    raw = int(ADAPTIVE_STEPS_TARGET / max(t, 0.05))
-    return max(ADAPTIVE_STEPS_MIN, min(ADAPTIVE_STEPS_MAX, raw))
-
-
 # Process-local dedup set for the insufficient-steps warning, so a 500-leg
 # portfolio with identical params doesn't spam 500 identical warnings.  Bounded
 # to prevent unbounded growth in long-running workers; overflow resets the set.
@@ -57,48 +39,26 @@ _WARNED_INSUFFICIENT_STEPS_LIMIT = 256
 _warned_insufficient_steps: set[tuple[float, float, int]] = set()
 
 
-def _maybe_warn_insufficient_steps(t: float, v: float, steps: int) -> None:
+def warn_if_insufficient_steps(t: float, v: float, steps: int) -> None:
     """Log a one-time warning when the step count is likely too low for t/v.
 
-    Fires when steps-per-year is below ``INSUFFICIENT_STEPS_WARNING_THRESHOLD``
-    OR when the absolute step count is below ``ADAPTIVE_STEPS_MIN`` (catches
-    short-dated options where the per-year formula is misleading).
+    ``steps`` is always used as given (500 by default, on every endpoint).  The
+    warning fires when steps-per-year is below ``INSUFFICIENT_STEPS_WARNING_THRESHOLD``
+    — true of the default beyond 10 years — OR when the absolute count is below
+    ``MIN_RECOMMENDED_STEPS`` (catches short-dated options where the per-year
+    formula is misleading).
     """
     key = (round(t, 4), round(v, 4), steps)
     if key in _warned_insufficient_steps:
         return
-    if len(_warned_insufficient_steps) >= _WARNED_INSUFFICIENT_STEPS_LIMIT:
-        _warned_insufficient_steps.clear()
-    recommended = max(
-        ADAPTIVE_STEPS_MIN, min(ADAPTIVE_STEPS_MAX, _adaptive_steps(t))
-    )
-    steps_per_year = steps / max(t, 0.05)
-    if steps_per_year < INSUFFICIENT_STEPS_WARNING_THRESHOLD or steps < ADAPTIVE_STEPS_MIN:
+    if steps / max(t, 0.05) < INSUFFICIENT_STEPS_WARNING_THRESHOLD or steps < MIN_RECOMMENDED_STEPS:
+        if len(_warned_insufficient_steps) >= _WARNED_INSUFFICIENT_STEPS_LIMIT:
+            _warned_insufficient_steps.clear()
         _warned_insufficient_steps.add(key)
         logging.getLogger("deskpricer").warning(
-            "steps=%d may be insufficient for t=%.4f, v=%.2f (recommended >= %d); "
-            "gamma/theta accuracy may suffer",
-            steps, t, v, recommended,
+            "steps=%d may be insufficient for t=%.4f, v=%.2f; gamma/theta accuracy may suffer",
+            steps, t, v,
         )
-
-
-def resolve_effective_steps(
-    style: str, t: float, v: float, requested_steps: int
-) -> int:
-    """Return the step count to actually use for American options.
-
-    When the caller did not override ``steps`` (left it at ``DEFAULT_STEPS``),
-    pick an adaptive value based on time-to-expiry.  When the caller supplied
-    an explicit value, respect it but warn if it's likely insufficient.
-    European options ignore steps entirely (closed-form), so this is only
-    meaningful for Americans.
-    """
-    if style != "american":
-        return requested_steps
-    if requested_steps == DEFAULT_STEPS:
-        return _adaptive_steps(t)
-    _maybe_warn_insufficient_steps(t, v, requested_steps)
-    return requested_steps
 
 
 def price_vanilla(
@@ -178,7 +138,7 @@ def price_vanilla(
                 f"Unknown engine {engine} for american style",
                 field="engine",
             )
-        effective_steps = resolve_effective_steps("american", effective_t, v, steps)
+        warn_if_insufficient_steps(effective_t, v, steps)
         return price_american(
             s,
             k,
@@ -188,7 +148,7 @@ def price_vanilla(
             v,
             option_type,
             valuation_date,
-            effective_steps,
+            steps,
             ql_engine,
             b=b,
             bump_spot_rel=bump_spot_rel,
@@ -265,13 +225,13 @@ def price_vanilla_npv(
                 f"Unknown engine {engine} for american style",
                 field="engine",
             )
-        effective_steps = resolve_effective_steps("american", effective_t, v, steps)
+        warn_if_insufficient_steps(effective_t, v, steps)
         # Lean single-NPV call path; no bump-and-revalue needed here.
         ql_date = ql_date_from_iso(valuation_date)
         calendar = get_calendar(calendar_name)
         expiry_date = expiry_from_t(ql_date, effective_t, calendar)
         return american_npv(
-            s, k, r, q, v, option_type, ql_date, expiry_date, effective_steps, ql_engine, calendar, b=b
+            s, k, r, q, v, option_type, ql_date, expiry_date, steps, ql_engine, calendar, b=b
         )
 
     raise UnsupportedCombinationError(f"Unknown style: {style}", field="style")

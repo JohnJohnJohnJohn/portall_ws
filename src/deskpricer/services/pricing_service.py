@@ -14,10 +14,8 @@ from deskpricer.pricing.constants import (
     DEFAULT_STEPS,
     IV_SOLVER_DEFAULT_ACCURACY,
     IV_SOLVER_MAX_ITERATIONS,
-    MIN_T_YEARS,
 )
 from deskpricer.pricing.conventions import DEFAULT_CALENDAR
-from deskpricer.pricing.engine import resolve_effective_steps
 from deskpricer.schemas import (
     GreeksOutput,
     GreeksRequest,
@@ -35,23 +33,6 @@ def _meta(engine: str | None, valuation_date: date) -> dict[str, Any]:
         "engine": engine,
         "valuation_date": valuation_date.isoformat(),
     }
-
-
-def _maybe_effective_steps_meta(
-    style: str, t: float, v: float, requested_steps: int
-) -> dict[str, Any]:
-    """Return ``{"effective_steps": N}`` when adaptive logic changed the step count.
-
-    Only populated for American options (where steps is meaningful) and only
-    when the engine used a different value than the caller requested.  This
-    keeps the response transparent without cluttering European responses.
-    """
-    if style != "american":
-        return {}
-    effective = resolve_effective_steps("american", max(t, MIN_T_YEARS), v, requested_steps)
-    if effective == requested_steps:
-        return {}
-    return {"effective_steps": effective}
 
 
 def _add_non_default_bumps(inputs: dict[str, Any], params) -> None:
@@ -159,7 +140,6 @@ async def run_greeks(
         },
     )
     meta = _meta(params.engine, valuation_date)
-    meta.update(_maybe_effective_steps_meta(params.style, params.t, params.v, params.steps))
     inputs: dict[str, Any] = {
         "s": params.s,
         "k": params.k,
@@ -185,36 +165,21 @@ async def run_impliedvol(
     valuation_date = params.valuation_date or date.today()
     assert params.engine is not None
     iv_kwargs = {
-        "s": params.s,
-        "k": params.k,
-        "t": params.t,
-        "r": params.r,
-        "q": params.q,
-        "b": params.b,
-        "target_price": params.price,
-        "option_type": params.type,
-        "style": params.style,
-        "engine": params.engine,
-        "valuation_date": valuation_date,
-        "steps": params.steps,
-        "accuracy": params.accuracy,
-        "max_iterations": params.max_iterations,
-        "calendar_name": params.calendar,
-        "verify_reprice": params.verify_reprice,
+        "s": params.s, "k": params.k, "t": params.t, "r": params.r, "q": params.q, "b": params.b,
+        "target_price": params.price, "option_type": params.type, "style": params.style,
+        "engine": params.engine, "valuation_date": valuation_date, "steps": params.steps,
+        "accuracy": params.accuracy, "max_iterations": params.max_iterations,
+        "calendar_name": params.calendar, "verify_reprice": params.verify_reprice,
+        "european_fallback": params.european_fallback,
     }
     payload = _price_vanilla_payload(iv_kwargs)
     result_dict = await run_pricing_task("compute_implied_vol", valuation_date, payload)
     meta = _meta(params.engine, valuation_date)
+    if result_dict.pop("fallback", None):  # the worker flags the labelled fallback; it lives in meta
+        meta["fallback"] = "european"
     inputs: dict[str, Any] = {
-        "s": params.s,
-        "k": params.k,
-        "t": params.t,
-        "r": params.r,
-        "q": params.q,
-        "b": params.b,
-        "price": params.price,
-        "type": params.type,
-        "style": params.style,
+        "s": params.s, "k": params.k, "t": params.t, "r": params.r, "q": params.q, "b": params.b,
+        "price": params.price, "type": params.type, "style": params.style,
     }
     if params.steps != DEFAULT_STEPS:
         inputs["steps"] = params.steps
@@ -226,6 +191,8 @@ async def run_impliedvol(
         inputs["max_iterations"] = params.max_iterations
     if not params.verify_reprice:
         inputs["verify_reprice"] = False
+    if params.european_fallback:
+        inputs["european_fallback"] = True
     return meta, inputs, result_dict
 
 
@@ -272,12 +239,7 @@ async def run_portfolio(
     )
     for leg, result_dict in zip(payload.legs, leg_results, strict=True):
         result = GreeksOutput(**result_dict)
-        row = {"id": leg.id, "engine": leg.engine, **result.model_dump()}
-        # Echo effective_steps per-leg when adaptive logic changed it.
-        row.update(
-            _maybe_effective_steps_meta(leg.style, leg.t, leg.v, leg.steps)
-        )
-        legs_out.append(row)
+        legs_out.append({"id": leg.id, "engine": leg.engine, **result.model_dump()})
         for greek in aggregate:
             val = getattr(result, greek)
             if not math.isfinite(val):

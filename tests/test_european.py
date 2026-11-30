@@ -3,7 +3,9 @@
 from datetime import date
 
 import QuantLib as ql
+import pytest
 
+from _bsm_ref import sync_eval_date
 from _ql_european_ref import price_european
 
 
@@ -81,6 +83,13 @@ class TestEuropeanCharmThreadSafety:
 
 
 class TestBorrowCostEngine:
+    @pytest.fixture(autouse=True)
+    def _sync_eval_date(self):
+        """The QuantLib oracle reads the global evaluation date: align it, or the
+        hard-coded April 2026 option is 'expired' once the wall clock passes July."""
+        with sync_eval_date(date(2026, 4, 20)):
+            yield
+
     def test_borrow_cost_reduces_call_price(self):
         """Higher borrow cost lowers forward → lower European call price."""
         from datetime import date

@@ -21,7 +21,7 @@ _ENGINE_SUPPORT = (
     "Engines: european requires engine=analytic (default). "
     "american uses binomial_crr (default) or binomial_jr. "
     "Americans economically equal to Europeans are auto-priced via closed-form BSM "
-    "(calls when q+b<=0; puts when |r|<=1e-8 and q+b>=0)."
+    "(calls when q+b<=0 and r>=0; puts when r<=0 and q+b>=0)."
 )
 
 _CALENDARS = (
@@ -64,18 +64,19 @@ TOOL_SPECS: list[dict] = [
         "description": (
             "Solve for Black implied volatility given an observed option market price.\n\n"
             "HTTP equivalent: GET /v1/impliedvol\n\n"
-            "Use to back out vol from a quoted premium. IV solving uses QuantLib "
-            "(analytic for european, binomial for american). Reprices at the "
-            "solved vol when verify_reprice=true (default).\n\n"
+            "Use to back out vol from a quoted premium. Solves on the requested engine: closed "
+            "form for european (and americans whose early exercise is worthless), the binomial "
+            "lattice otherwise. Reprices at the solved vol when verify_reprice=true (default).\n\n"
             f"{_UNITS}\n"
             f"{_ENGINE_SUPPORT}\n"
             f"{_CALENDARS}\n\n"
             "Required: s, k, t, r, q, price (observed premium), type, style.\n"
-            "Optional: b, engine, steps, valuation_date, calendar, accuracy, "
-            "max_iterations, verify_reprice.\n\n"
+            "Optional: b, engine, steps, valuation_date, calendar, accuracy, max_iterations, "
+            "verify_reprice, european_fallback (american only: solve a price that only a "
+            "european can have as one; the response then carries meta.fallback=european).\n\n"
             "Returns JSON: "
             '{"impliedvol":{"meta":{...}, "inputs":{...}, '
-            '"outputs":{implied_vol, npv_at_iv}}}.'
+            '"outputs":{implied_vol, npv_at_iv, vega_at_iv}}} (vega_at_iv per 1 vol-point; below 0.01 the IV is ill-conditioned).'
         ),
     },
     {

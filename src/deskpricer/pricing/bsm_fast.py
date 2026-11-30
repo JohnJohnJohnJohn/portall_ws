@@ -83,7 +83,10 @@ class _BSMCache:
     def __init__(self, s: float, k: float, t: float, r: float, q_eff: float, v: float) -> None:
         sqrt_t = math.sqrt(t)
         v_sqrt_t = v * sqrt_t
-        d1 = (math.log(s / k) + (r - q_eff + 0.5 * v * v) * t) / v_sqrt_t
+        # s / k can underflow to 0 for extreme inputs; log(s) - log(k) stays finite there.
+        ratio = s / k
+        log_fwd = math.log(ratio) if ratio else math.log(s) - math.log(k)
+        d1 = (log_fwd + (r - q_eff + 0.5 * v * v) * t) / v_sqrt_t
         d2 = d1 - v_sqrt_t
         exp_q_t = math.exp(-q_eff * t)
         exp_r_t = math.exp(-r * t)

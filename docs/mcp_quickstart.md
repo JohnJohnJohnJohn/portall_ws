@@ -112,6 +112,10 @@ Solve for implied vol given an observed market `price`.
 
 **Key inputs:** same as `price_option`, plus `price` (observed premium).
 
+**Optional:** `european_fallback: true` — american only. A price below the American immediate-exercise value is an arbitrage and is rejected; if it is valid for a *European* option (e.g. a settlement print against a stale spot), this solves it as a European and sets `meta.fallback = "european"` in the result. Default `false`.
+
+**Outputs:** `implied_vol`, `npv_at_iv` (reprice at the solved vol), `vega_at_iv` (vega at the solved vol per 1 vol-point). Treat `implied_vol` as unreliable when `vega_at_iv < 0.01` — one cent of price noise then moves it by more than a vol-point.
+
 **Example:** back out vol from a $3.40 mid on a 3M ATM call.
 
 ### `pnl_attribution`

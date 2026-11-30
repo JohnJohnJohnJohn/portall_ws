@@ -90,6 +90,14 @@ Then extract the solved vol:
 =VALUE(FILTERXML(J2,"//outputs/implied_vol"))
 ```
 
+For a reliability check, the same response reports `vega_at_iv` (vega at the solved vol, per 1 vol-point). Below `0.01` a one-cent error in the mark moves the IV by more than a vol-point, so show a warning instead of the number:
+
+```excel
+=IF(VALUE(FILTERXML(J2,"//outputs/vega_at_iv"))<0.01,"unreliable",VALUE(FILTERXML(J2,"//outputs/implied_vol")))
+```
+
+If an American mark comes back below its immediate-exercise value (typical for a settlement print taken against a stale spot), the request is rejected with a hint. Add `&european_fallback=true` to solve it as a European instead; the response then carries `<fallback>european</fallback>` under `meta`, extractable with `"//meta/fallback"`.
+
 ## Tips
 
 1. **Throttle refreshes** — `WEBSERVICE` recalculates on every sheet change. For large sheets, consider VBA to batch-fetch into a cache table.
