@@ -21,7 +21,7 @@ this document. In case of conflict, this file wins.
 
 ### 2.1 Delta
 - **Unit**: dimensionless, ∂V/∂S.
-- **Range**:  for calls, [−1, 0] for puts (without dividend carry).
+- **Range**: between 0 and 1 for calls, between −1 and 0 for puts (without dividend or borrow carry).
 - **P&L attribution**: `delta_pnl = delta × ΔS`, where `ΔS = S_t − S_{t−1}` in price units.
 - **No scaling applied.**
 
@@ -38,7 +38,7 @@ this document. In case of conflict, this file wins.
   within 0.09 % / 0.39 % / 0.61 % (median / p90 / max) of a finite-difference reference.
 
 ### 2.3 Vega
-- **Raw QuantLib output**: ∂V/∂σ, where σ is expressed as a decimal (e.g. 0.20 for 20% vol). The raw value therefore represents the price change per 1.00 unit of decimal vol, i.e. per 100 vol-points.
+- **Raw pricer output**: ∂V/∂σ, where σ is expressed as a decimal (e.g. 0.20 for 20% vol). The raw value therefore represents the price change per 1.00 unit of decimal vol, i.e. per 100 vol-points.
 - **Reported unit (market convention)**: per 1 vol-point (1% absolute). Achieved by **dividing the raw value by 100** before storing in `GreeksOutput.vega`.
 - **P&L attribution**: `vega_pnl = vega × Δσ_points`, where `Δσ_points = (σ_t − σ_{t−1}) × 100`. The factor of 100 in `Δσ_points` cancels the division-by-100 in `vega`, recovering the correct dollar PnL.
 - **Summary**: `vega` as stored = (∂V/∂σ) / 100. `vega_pnl = vega × Δσ_points`.
@@ -53,7 +53,7 @@ this document. In case of conflict, this file wins.
 - **Worked example**: a long call with `theta = -0.05` loses approximately $0.05 per calendar day, so a Friday-to-Monday hold attributes ~$0.15 of theta decay.
 
 ### 2.5 Rho
-- **Raw QuantLib output**: ∂V/∂r, where r is a decimal. Raw value represents price change per 1.00 unit of decimal rate, i.e. per 100 rate-points.
+- **Raw pricer output**: ∂V/∂r, where r is a decimal. Raw value represents price change per 1.00 unit of decimal rate, i.e. per 100 rate-points.
 - **Reported unit**: per 1 rate-point (1% absolute). Achieved by **dividing raw value by 100**.
 - **P&L attribution**: `rho_pnl = rho × Δr_points`, where `Δr_points = (r_t − r_{t−1}) × 100`.
 
@@ -241,7 +241,9 @@ The full first- and second-order Taylor expansion used in `run_pnl_attribution`:
 residual   = ΔV_actual − ΔV_explained
 ```
 
-All quantities are **per unit** (no position size or qty applied at this layer). Position sizing (multiplication by `leg.qty`) is applied only in `run_portfolio`, not in `run_pnl_attribution`.
+All quantities are **per unit** (no position size or qty applied at this layer). Position sizing (multiplication by `leg.qty`) is applied only in `run_portfolio`, not in `run_pnl_attribution`; the PnL endpoint's `qty` is echoed and nothing more.
+
+Which date's Greeks are used: delta, gamma and theta always come from t−1. With the default `method=backward`, so do vega, rho, vanna and volga; with `method=average` those four are the mean of their values at t−1 and t.
 
 > **Borrow cost**: The borrow cost `b` reduces the effective cost-of-carry to `r − q − b`. It is implemented in QuantLib by passing `q + b` as the dividend yield to `BlackScholesMertonProcess`. A non-zero `b` lowers call prices and raises put prices relative to `b = 0`, holding all else equal.
 

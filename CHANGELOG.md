@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+No pricing change. Documentation brought back in line with the code, and the
+distribution limited to GitHub.
+
+### Removed
+
+- **PyPI.** DeskPricer is no longer published on PyPI. Install from GitHub:
+  the standalone executable from the Releases page, or the package from source
+  (`pip install .` from a clone, or
+  `pip install "deskpricer @ git+https://github.com/JohnJohnJohnJohn/portall_ws.git"`).
+  The `deskpricer-mcp` command comes with the package.
+- **Agent-only files.** `.cursor/rules/` (behaviour rules) and `.agent/commands/`
+  (the `/cleanup` procedure), together with their references and the Cursor
+  Cloud notes in `AGENTS.md`.
+
+### Docs
+
+- **README** rewritten against the code. The PnL example claimed that `qty=10`
+  multiplied every bucket by ten: the outputs are per unit and `qty` is only
+  echoed. Its theta came from an older convention, and the American accuracy
+  sentence overstated the measured errors. The two conventions tables, the
+  duplicated install steps and the Excel tutorial duplicated by
+  `docs/excel_usage.md` are merged; configuration (command-line flags,
+  environment variables) and the full error table are now in the README.
+- **`docs/excel_usage.md`** gains the implied-vol, PnL and portfolio examples
+  with numbers recomputed on 3.6.0.
+- **`docs/mcp_quickstart.md`**: source install, example calls for all four
+  tools with their results, `DESKPRICER_TASK_TIMEOUT`, and the fact that a
+  schema failure returns plain text rather than the JSON error body. The
+  listing-status table is removed.
+- **`docs/api.md`**: request fields of the portfolio endpoint, parameter
+  ranges, what `qty` and `method` do on PnL attribution, `503 PRICING_TIMEOUT`,
+  and three slips in the examples (portfolio date, input order, one rounded
+  digit).
+- **`docs/operator_guide.md`**: configuration, running as a Windows service
+  with the NSSM scripts, the MCP timeout symptom. **`docs/architecture.md`**:
+  the full configuration table. **`CONVENTIONS.md`**: delta range, PnL
+  `method`. **`docs/numerical_analysis.md`**: the summary sentence now matches
+  its own table.
+
 ## 3.6.0 — 2026-12-11
 
 ### Changed — American numerics (round-4 numerical review)

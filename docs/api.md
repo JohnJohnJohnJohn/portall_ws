@@ -6,7 +6,7 @@
 http://127.0.0.1:8765/v1
 ```
 
-Port is configurable via the `DESKPRICER_PORT` environment variable.
+Port is configurable with `--port` or the `DESKPRICER_PORT` environment variable (the flag wins). Other settings are `--host` (default `127.0.0.1`) and `--quiet` (no request logs).
 
 ## Content Negotiation
 
@@ -42,6 +42,8 @@ Version metadata.
 </version>
 ```
 
+`quantlib` and `python` are those of the installation; the standalone executable built by the release workflow reports its own.
+
 ### `GET /v1/greeks`
 
 Price a single vanilla option and return Greeks.
@@ -52,9 +54,9 @@ Price a single vanilla option and return Greeks.
 |------|------|----------|-------------|
 | `s` | float > 0 | Yes | Spot price |
 | `k` | float > 0 | Yes | Strike |
-| `t` | float ≥ 0 | Yes | Time to expiry in years (ACT/365F). Values < 1/365 are floored to 1 day. The pricer does **not** accept an explicit expiry date; callers must derive `t` from a real, pre-validated expiry (e.g. `(expiry_date - today).days / 365`). |
-| `r` | float | Yes | Continuously compounded risk-free rate |
-| `q` | float | Yes | Continuously compounded dividend yield |
+| `t` | 0 ≤ float ≤ 100 | Yes | Time to expiry in years (ACT/365F). Values < 1/365 are floored to 1 day. The pricer does **not** accept an explicit expiry date; callers must derive `t` from a real, pre-validated expiry (e.g. `(expiry_date - today).days / 365`). |
+| `r` | −1 ≤ float ≤ 5 | Yes | Continuously compounded risk-free rate |
+| `q` | −1 ≤ float ≤ 5 | Yes | Continuously compounded dividend yield |
 | `b` | float | No | Annualized continuously compounded stock borrow cost (decimal). Reduces effective cost-of-carry: carry = r − q − b. Default: `0.0`. Range: [−0.5, 5.0]. |
 | `v` | float > 0 | Yes | Black volatility (decimal) |
 | `type` | `call` / `put` | Yes | Option type |
@@ -104,7 +106,7 @@ Price a single vanilla option and return Greeks.
 >
 > **How the American Greeks are taken**: delta is the lattice engine's own, from the first step of the tree; gamma is a second difference over three lattices that share their nodes, so the lattice's alignment error cancels; theta and charm are the one-calendar-day change, read from the engine's own instantaneous theta and delta on the expiry lattice and on one a day earlier (theta is their mean, charm the difference of the deltas). When expiry sits at `valuation_date + 1` (any `t` up to 1.5 days), one calendar day *is* the rest of the option's life, so theta is `intrinsic − price` and charm is `0` — the same convention as the European path. An in-the-money American that the lattice prices at its exercise value is exercised now: delta is reported as ±1 and every other Greek as 0.
 >
-> **Accuracy guidance for Americans (measured at 500 steps against a finite-difference reference — see `docs/numerical_analysis_report.md` §13)**: the *price* is within 2 bp of spot at worst. **Delta, gamma, vega and rho** are within about 0.1 % at the median and 0.4–1.6 % at the 90th percentile. **Theta and charm** are within 0.2 % and 1 % at the median, 0.5 % and 4.5 % at the 90th percentile. **Vega and rho** carry up to 5 % in the wings. Less reliable, and to be read with care: (1) options within about a day of their early-exercise boundary, where theta, charm and the price itself are uncertain at the 1e-3 level; (2) week-long at-the-money options, whose theta carries a 0.3 % bias; (3) the CRR engine at low volatility, which is biased low within about five times `|r − q − b|·√(T/steps)` (0.2 % for a one-year option at r = 5 %) and refused below it with a message that names `binomial_jr` or more steps; (4) maturities beyond about 20 years at the default step count (−0.1 % at 30 years): raise `steps`. Raising `steps` reduces all of these except (1) and (2). The full list of what remains is in `docs/numerical_analysis.md`.
+> **Accuracy guidance for Americans (measured at 500 steps against a finite-difference reference — see `docs/numerical_analysis_report.md` §13)**: the *price* is within 2 bp of spot at worst. At the median every Greek is within 0.2 % except vega (0.3–0.4 %) and charm (about 0.9 %). At the 90th percentile delta, gamma, rho, theta, vanna and volga are within 0.04–0.6 %, vega within 1.4–1.6 % and charm within 4.5 %. The widest errors on the test grid are charm 19 %, vanna 9 %, theta 8 %, and vega and rho 5 % (plus one call whose true volga is about zero, where volga reads 76 % off). Less reliable, and to be read with care: (1) options within about a day of their early-exercise boundary, where theta, charm and the price itself are uncertain at the 1e-3 level; (2) week-long at-the-money options, whose theta carries a 0.3 % bias; (3) the CRR engine at low volatility, which is biased low within about five times `|r − q − b|·√(T/steps)` (0.2 % for a one-year option at r = 5 %) and refused below it with a message that names `binomial_jr` or more steps; (4) maturities beyond about 20 years at the default step count (−0.1 % at 30 years): raise `steps`. Raising `steps` reduces all of these except (1) and (2). The full list of what remains is in `docs/numerical_analysis.md`.
 
 #### Response (XML)
 
@@ -143,6 +145,20 @@ Price a single vanilla option and return Greeks.
 
 Bulk endpoint for book-level aggregation.
 
+#### Request Fields (JSON body)
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `valuation_date` | ISO date | No | Defaults to today |
+| `legs` | array of 1–500 objects | Yes | One object per leg, with the fields below |
+| `legs[].id` | string, 1–32 characters | Yes | Unique within the portfolio |
+| `legs[].qty` | float (±1e12) | Yes | Consumer-side scaling factor, applied only to the `aggregate` block; negative for a short leg |
+| `legs[].underlying_id` | string, up to 32 characters | No | Groups legs by underlying for the divergent-spot warning |
+| `legs[].s`, `k`, `t`, `r`, `q`, `v`, `type`, `style` | — | Yes | The `/v1/greeks` parameters |
+| `legs[].b`, `engine`, `steps`, `calendar`, `bump_*` | — | No | The optional `/v1/greeks` parameters |
+
+An empty string is treated as omitted for every optional field on every endpoint, so a blank Excel cell does not fail the request.
+
 > **Divergent spots**: legs sharing an explicit `underlying_id` whose spot prices diverge by more than 5% produce a **server-side warning** (the request still succeeds); the `aggregate` block is then only a first-order linear approximation across independent positions.
 
 > **Timeout**: all legs are priced in a single worker task subject to `DESKPRICER_TASK_TIMEOUT` (60s default).  Books of hundreds of American legs — especially with explicit `steps` in the thousands — can exceed it and return `503 PRICING_TIMEOUT`; raise the env var or lower `steps` for such books.
@@ -175,36 +191,39 @@ Bulk endpoint for book-level aggregation.
 
 ```json
 {
-  "meta": {
-    "service_version": "3.6.0",
-    "quantlib_version": "1.42.1"
-  },
-  "legs": [
-    {
-      "id": "L1",
-      "engine": "analytic",
-      "price": 2.693934,
-      "delta": 0.375509,
-      "gamma": 0.034463,
-      "vega": 0.18903,
-      "theta": -0.025961,
-      "rho": 0.086904,
-      "charm": -0.001189
+  "portfolio": {
+    "meta": {
+      "service_version": "3.6.0",
+      "quantlib_version": "1.42.1",
+      "valuation_date": "2026-04-20"
+    },
+    "legs": [
+      {
+        "id": "L1",
+        "engine": "analytic",
+        "price": 2.693934,
+        "delta": 0.375509,
+        "gamma": 0.034463,
+        "vega": 0.189030,
+        "theta": -0.025961,
+        "rho": 0.086904,
+        "charm": -0.001189
+      }
+    ],
+    "aggregate": {
+      "price": 26.939340,
+      "delta": 3.755086,
+      "gamma": 0.344634,
+      "vega": 1.890295,
+      "theta": -0.259609,
+      "rho": 0.869036,
+      "charm": -0.011895
     }
-  ],
-  "aggregate": {
-    "price": 26.93934,
-    "delta": 3.755086,
-    "gamma": 0.344634,
-    "vega": 1.890295,
-    "theta": -0.259609,
-    "rho": 0.869036,
-    "charm": -0.011895
   }
 }
 ```
 
-Aggregate = Σ qty × per-leg Greek (including price).
+Aggregate = Σ qty × per-leg Greek (including price). Values are shown rounded to six decimals.
 
 > **Unit-basis note**: Each element in `legs` returns **per-unit** Greeks (unscaled).  Only the `aggregate` block reflects `qty`-weighted sums.
 
@@ -215,7 +234,7 @@ Aggregate = Σ qty × per-leg Greek (including price).
   <meta>
     <service_version>3.6.0</service_version>
     <quantlib_version>1.42.1</quantlib_version>
-    <valuation_date>2026-04-22</valuation_date>
+    <valuation_date>2026-04-20</valuation_date>
   </meta>
   <legs>
     <leg>
@@ -224,14 +243,14 @@ Aggregate = Σ qty × per-leg Greek (including price).
       <price>2.693934</price>
       <delta>0.375509</delta>
       <gamma>0.034463</gamma>
-      <vega>0.18903</vega>
+      <vega>0.189030</vega>
       <theta>-0.025961</theta>
       <rho>0.086904</rho>
       <charm>-0.001189</charm>
     </leg>
   </legs>
   <aggregate>
-    <price>26.93934</price>
+    <price>26.939340</price>
     <delta>3.755086</delta>
     <gamma>0.344634</gamma>
     <vega>1.890295</vega>
@@ -298,9 +317,9 @@ Solve for implied volatility given an observed market price.
 |------|------|----------|-------------|
 | `s` | float > 0 | Yes | Spot price |
 | `k` | float > 0 | Yes | Strike |
-| `t` | float ≥ 0 | Yes | Time to expiry in years (ACT/365F). Values < 1/365 are floored to 1 day |
-| `r` | float | Yes | Continuously compounded risk-free rate |
-| `q` | float | Yes | Continuously compounded dividend yield |
+| `t` | 0 ≤ float ≤ 100 | Yes | Time to expiry in years (ACT/365F). Values < 1/365 are floored to 1 day |
+| `r` | −1 ≤ float ≤ 5 | Yes | Continuously compounded risk-free rate |
+| `q` | −1 ≤ float ≤ 5 | Yes | Continuously compounded dividend yield |
 | `b` | float | No | Annualized continuously compounded stock borrow cost (decimal). Default: `0.0`. Range: [−0.5, 5.0]. |
 | `price` | float ≥ 0 | Yes | Observed market price of the option. `0` returns `implied_vol = 0` (the boundary solution: no σ > 0 prices an option at zero). |
 | `type` | `call` / `put` | Yes | Option type |
@@ -331,7 +350,7 @@ Solve for implied volatility given an observed market price.
     <r>0.05</r>
     <q>0.02</q>
     <b>0.0</b>
-    <price>6.317050</price>
+    <price>6.31705</price>
     <type>call</type>
     <style>european</style>
   </inputs>
@@ -391,7 +410,7 @@ That is the HKEX settlement case: an 80-strike put with the stock at 56.80 canno
 
 Decompose option PnL into delta, gamma, vega, theta, rho, vanna, volga, and residual.
 
-> **Valuation dates**: If both `valuation_date_t_minus_1` and `valuation_date_t` are omitted, both default to today and `calendar_days` is set to 1. Provide explicit dates for accurate theta PnL across multi-day holds.
+> **Valuation dates**: `valuation_date_t_minus_1` and `valuation_date_t` must be given together or not at all (one without the other is a `400`). When both are omitted, both default to today and `meta.calendar_days` is 1. When given, `calendar_days` is the number of calendar days between them (minimum 1). Provide explicit dates for accurate theta PnL across multi-day holds.
 
 #### Query Parameters
 
@@ -400,23 +419,23 @@ Decompose option PnL into delta, gamma, vega, theta, rho, vanna, volga, and resi
 | `s_t_minus_1` | float > 0 | Yes | Spot at t-1 |
 | `s_t` | float > 0 | Yes | Spot at t |
 | `k` | float > 0 | Yes | Strike |
-| `t_t_minus_1` | float ≥ 0 | Yes | Time to expiry at t-1 (floored to 1 day) |
-| `t_t` | float ≥ 0 | Yes | Time to expiry at t (floored to 1 day) |
-| `r_t_minus_1` | float | Yes | Rate at t-1 |
-| `r_t` | float | Yes | Rate at t |
-| `q_t_minus_1` | float | Yes | Div yield at t-1 |
-| `q_t` | float | Yes | Div yield at t |
+| `t_t_minus_1` | 0 ≤ float ≤ 100 | Yes | Time to expiry at t-1 (floored to 1 day) |
+| `t_t` | 0 ≤ float ≤ 100 | Yes | Time to expiry at t (floored to 1 day). Must not exceed `t_t_minus_1` |
+| `r_t_minus_1` | −1 ≤ float ≤ 5 | Yes | Rate at t-1 |
+| `r_t` | −1 ≤ float ≤ 5 | Yes | Rate at t |
+| `q_t_minus_1` | −1 ≤ float ≤ 5 | Yes | Div yield at t-1 |
+| `q_t` | −1 ≤ float ≤ 5 | Yes | Div yield at t |
 | `b_t_minus_1` | float | No | Borrow cost at t−1 (decimal). Default: `0.0`. Range: [−0.5, 5.0]. |
 | `b_t` | float | No | Borrow cost at t (decimal). Default: `0.0`. Range: [−0.5, 5.0]. |
 | `v_t_minus_1` | float > 0 | Yes | Vol at t-1 |
 | `v_t` | float > 0 | Yes | Vol at t |
 | `type` | `call` / `put` | Yes | Option type |
 | `style` | `european` / `american` | Yes | Option style |
-| `qty` | float | No | Position size. Default: 1.0 |
-| `method` | `backward` / `average` | No | Greeks averaging method. Default: `backward` |
-| `cross_greeks` | bool | No | Include vanna/volga. Default: `false` |
-| `engine` | enum | No | Pricing engine |
+| `engine` | enum | No | `analytic`, `binomial_crr`, `binomial_jr`. Default: `analytic` for European, `binomial_crr` for American |
 | `steps` | int (10–5000) | No | Lattice steps requested. Default: 500 — the same parameter on every endpoint. Used for the first-order Greeks and theta of lattice-priced Americans; the cross-greeks do not depend on it. |
+| `qty` | float | No | Accepted for API symmetry with `/v1/portfolio/greeks` and echoed in `inputs` when it is not 1; it **never scales** the outputs, which are per unit. Default: 1.0 |
+| `method` | `backward` / `average` | No | Which Greeks value vega, rho, vanna and volga: yesterday's (`backward`) or the average of the two dates (`average`). Delta, gamma and theta always come from t−1. Default: `backward` |
+| `cross_greeks` | bool | No | Include vanna/volga. Default: `false` |
 | `valuation_date_t_minus_1` | ISO date | No | Defaults to today if both dates omitted |
 | `valuation_date_t` | ISO date | No | Defaults to today if both dates omitted |
 | `bump_spot_rel` | float | No | Accepted for backward compatibility and no longer used. Default: 0.01 |
@@ -467,8 +486,8 @@ When `cross_greeks=true`, the PnL attribution adds two second-order terms that c
     <v_t>0.22</v_t>
     <type>call</type>
     <style>european</style>
-    <qty>10.0</qty>
     <cross_greeks>true</cross_greeks>
+    <qty>10.0</qty>
   </inputs>
   <outputs>
     <price_t_minus_1>2.311703911</price_t_minus_1>
@@ -487,7 +506,7 @@ When `cross_greeks=true`, the PnL attribution adds two second-order terms that c
 </pnl_attribution>
 ```
 
-> **Per-unit outputs**: All PnL buckets (`delta_pnl`, `gamma_pnl`, `vega_pnl`, `theta_pnl`, `rho_pnl`, `vanna_pnl`, `volga_pnl`, `actual_pnl`, `residual_pnl`) are **per unit**.  The `qty` parameter is accepted for API compatibility but is ignored in calculations.  Position-level scaling is the caller's responsibility.
+> **Per-unit outputs**: All PnL buckets (`delta_pnl`, `gamma_pnl`, `vega_pnl`, `theta_pnl`, `rho_pnl`, `vanna_pnl`, `volga_pnl`, `actual_pnl`, `explained_pnl`, `residual_pnl`) and both prices are **per unit**.  The `qty` parameter is accepted for API compatibility but is ignored in calculations.  Position-level scaling is the caller's responsibility. The example above carries `qty=10` to show the echo; the outputs are the same without it.
 >
 > **Same-day repricing**: When both valuation dates are omitted or identical, `calendar_days` is set to **1 minimum** (not 0).  This ensures `theta_pnl` reflects one full calendar day of decay even on a same-day repricing.
 
@@ -509,8 +528,11 @@ All errors return a consistent body:
 | HTTP | Code | Meaning |
 |------|------|---------|
 | 400 | `INVALID_INPUT` | Business-rule validation failed (e.g. price out of arbitrage bounds) |
-| 422 | `INVALID_INPUT` | Schema validation failed (Pydantic) |
+| 422 | `INVALID_INPUT` | Schema validation failed (Pydantic): a missing or out-of-range parameter. The body names the first failing field. |
 | 422 | `UNSUPPORTED_COMBINATION` | e.g. `american` + `analytic` |
 | 404 | `NOT_FOUND` | Endpoint not found |
 | 405 | `METHOD_NOT_ALLOWED` | HTTP method not allowed |
 | 500 | `PRICING_FAILURE` | Unexpected internal error |
+| 503 | `PRICING_TIMEOUT` | A pricing task exceeded `DESKPRICER_TASK_TIMEOUT` (60 s by default) |
+
+An optional parameter sent as an empty string (`&b=`) is treated as omitted, so a blank Excel cell does not fail the request; a required one still does.

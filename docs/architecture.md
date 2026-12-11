@@ -70,9 +70,14 @@ app.py              schemas.py          pricing/engine.py     responses.py      
 9. **Log rollover failures are swallowed** on Windows (antivirus file locks). The `_SafeRotatingFileHandler` cooldowns for 60s and reopens the stream.
 10. **Pool workers do not inherit the transport's standard handles** (Windows). Windows gives every child a copy of its parent's standard input/output handles, and a worker's interpreter flushes its standard input as it starts; on the MCP stdin pipe, where a read is always pending, that flush never returned and no worker started. `get_pool()` therefore points the Win32 standard input and output handles at NUL before making the pool; the service's own `sys.stdin`/`sys.stdout` keep their descriptors (`test_worker_pool.py`, `TestMcpStdioSession` in `test_mcp_server.py`).
 
-## Environment Variables
+## Configuration
+
+Command-line options: `--port <N>` (wins over `DESKPRICER_PORT`), `--host <address>` (default `127.0.0.1`), `--quiet` (no request logs).
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
+| `DESKPRICER_PORT` | `8765` | TCP port when `--port` is not given |
 | `DESKPRICER_WORKERS` | `min(8, cpu_count())` | Process-pool size for concurrent QuantLib pricing |
+| `DESKPRICER_TASK_TIMEOUT` | `60` s | Limit on one pricing task; on expiry the request fails with `PricingTimeoutError` (503) |
+| `DESKPRICER_LOG_DIR` | `C:\ProgramData\DeskPricer\logs` on Windows, `~/.local/share/deskpricer/logs` elsewhere | Log directory |
 | `DESKPRICER_INLINE` | unset (pool mode) | Set to `1` in tests to run pricing in-process (enables caplog/monkeypatch) |
