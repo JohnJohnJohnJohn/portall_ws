@@ -80,6 +80,8 @@ python scripts/build_executable.py
 deskpricer-mcp
 ```
 
+`ruff` is not installed by `[dev]`; install it with `pip install ruff`. The tests need no running server.
+
 ## Definition of Done
 
 A task is finished when **all** of these are true:
@@ -98,7 +100,6 @@ A task is finished when **all** of these are true:
 - Never create new top-level folders.
 - Never modify `sample/` (the demo Excel workbook) without approval.
 - Never commit secrets, API keys, or hardcoded credentials.
-- Never run `/cleanup` in a loop. One invocation = one pass. If the user says "keep going until clean," reply with the tests/lint/typecheck status and stop.
 - Never change Greek conventions (vega/rho per 1%, theta/charm per calendar day) without approval.
 - Never modify the XML/JSON response schema shape (meta/inputs/outputs) without approval.
 
@@ -129,18 +130,3 @@ A task is finished when **all** of these are true:
 - Module boundaries and data flow: [`docs/architecture.md`](docs/architecture.md)
 - Pricing conventions, constants and numerical methods: [`CONVENTIONS.md`](CONVENTIONS.md)
 - Open numerical problems: [`docs/numerical_analysis.md`](docs/numerical_analysis.md) — current outstanding problems only, no history (history is in git); the measurements behind them are in [`docs/numerical_analysis_report.md`](docs/numerical_analysis_report.md)
-- Behavioral guidelines: [`.cursor/rules/karpathy-behavioral-guidelines.mdc`](.cursor/rules/karpathy-behavioral-guidelines.mdc)
-
-## Commands the agent can invoke
-
-- `/cleanup` — Execute the procedure defined in `.agent/commands/cleanup.md` verbatim. Do not paraphrase, do not relax constraints, do not chain multiple passes.
-- `/review` — Run `pytest tests -v`, `ruff check src tests`, `mypy src`, and report the full results.
-
-## Cursor Cloud specific instructions
-
-- **No external services required.** DeskPricer is fully self-contained — no database, Docker, Redis, or message queue. All state is in-memory per-request.
-- **`ruff` is not in `[dev]` extras.** The update script installs it separately (`pip install ruff`). Both `ruff` and the dev tools (`pytest`, `mypy`, `hypothesis`, `httpx`) install to `~/.local/bin`, which must be on `PATH`. The update script handles installation; `~/.bashrc` adds the path.
-- **Use `python3`, not `python`.** The VM provides `python3` on `PATH` but does not alias `python`. All commands in AGENTS.md that say `python` should be run as `python3` (e.g. `python3 -m deskpricer.main`).
-- **Starting the server:** `python3 -m deskpricer.main` binds to `127.0.0.1:8765` by default. Use `--port <N>` to override. Verify with `curl http://127.0.0.1:8765/v1/health`.
-- **Tests use FastAPI's `TestClient` in-process** — no running server needed for `pytest tests -v`.
-- **All standard commands** (install, run, test, lint, format, typecheck) are listed in the Commands section above.
