@@ -33,15 +33,16 @@ src/deskpricer/          # Application source
   mcp_server.py           # MCP stdio server (deskpricer-mcp)
   mcp_tools.py            # MCP tool schemas and agent-facing descriptions
   services/               # pricing_service.py orchestration, ql_runtime.py pool
-  app.py                  # FastAPI factory, routes, middleware
+  app.py                  # FastAPI factory, middleware, exception handlers, router registration
+  routers/                # One APIRouter per endpoint (health, greeks, impliedvol, portfolio, pnl_attribution)
   schemas.py              # Pydantic request/response models
   errors.py               # Custom exceptions and FastAPI handlers
   responses.py            # XML/JSON serializers, content negotiation
   logging_config.py       # Structured JSON logging
   main.py                 # Uvicorn entrypoint, CLI args
 
-tests/                    # pytest suite (flat, no subfolders)
-docs/                     # API reference, Excel guide, architecture
+tests/                    # pytest suite, flat (reference oracles in _*.py; fixtures/ holds the golden JSON)
+docs/                     # API reference, Excel guide, architecture, MCP guide, operator guide, numerical analysis
 scripts/                  # PyInstaller build, NSSM service install
 sample/                   # Demo Excel workbook
 ```
@@ -83,7 +84,7 @@ deskpricer-mcp
 
 A task is finished when **all** of these are true:
 
-1. `pytest tests -v` passes (262 tests).
+1. `pytest tests -v` passes (508 tests).
 2. `ruff check src tests` reports zero errors.
 3. `mypy src` reports zero errors.
 4. No new runtime dependencies were added without approval.
@@ -116,6 +117,7 @@ A task is finished when **all** of these are true:
 - **Logging**: Use the `deskpricer` logger only. Structured JSON via `JSONFormatter`. Never use `print()` in application code.
 - **Pricing layer**: All public functions in `pricing/` raise `InvalidInputError` or `UnsupportedCombinationError`; no raw QuantLib exceptions leak.
 - **QuantLib state**: QuantLib pricing runs in worker processes via `ProcessPoolExecutor`. Each worker sets its own `ql.Settings.instance().evaluationDate` in `worker.execute_task()`. Do not mutate global QuantLib state on the async event-loop thread.
+- **Worker pool**: create the pool only through `ql_runtime.get_pool()`. On Windows it first points the standard input/output handles at NUL; without that no worker starts under the MCP stdio transport (`test_worker_pool.py`).
 - **Responses**: All endpoints return `meta` + `inputs` + `outputs`. Portfolio returns `meta` + `legs` + `aggregate`. XML is default; JSON via `Accept: application/json` or `?format=json`.
 - **Unit basis**: All pricing outputs from `/greeks`, `/impliedvol`, and `/pnl_attribution` are **per unit** (qty = 1). The pricer prices one contract at a time and does not model position sizing. Quantity scaling is the caller's responsibility. In the `/portfolio` endpoint, each leg returns unscaled unit Greeks; only the `aggregate` block reflects `qty`-weighted sums.
 
@@ -125,6 +127,8 @@ A task is finished when **all** of these are true:
 - Excel integration guide: [`docs/excel_usage.md`](docs/excel_usage.md)
 - MCP agent setup: [`docs/mcp_quickstart.md`](docs/mcp_quickstart.md)
 - Module boundaries and data flow: [`docs/architecture.md`](docs/architecture.md)
+- Pricing conventions, constants and numerical methods: [`CONVENTIONS.md`](CONVENTIONS.md)
+- Open numerical problems: [`docs/numerical_analysis.md`](docs/numerical_analysis.md) — current outstanding problems only, no history (history is in git); the measurements behind them are in [`docs/numerical_analysis_report.md`](docs/numerical_analysis_report.md)
 - Behavioral guidelines: [`.cursor/rules/karpathy-behavioral-guidelines.mdc`](.cursor/rules/karpathy-behavioral-guidelines.mdc)
 
 ## Commands the agent can invoke
