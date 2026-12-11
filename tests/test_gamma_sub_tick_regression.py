@@ -1,31 +1,31 @@
-"""Regression tests for American gamma sub-tick bump fix.
+"""Regression tests for American gamma.
 
-Prior to the fix, deep-OTM American calls priced with binomial_crr and the
-default bump_spot_rel=0.01 would return gamma values near zero (e.g. 3.75e-07)
-because the three spot reprices used in the second-difference formula landed
-on the same locally-linear segment of the piecewise-linear CRR lattice.
+Before 3.5.0, deep-OTM American calls priced with binomial_crr returned gamma near zero (e.g. 3.75e-07):
+the three spot reprices of the second difference landed on the same locally-linear segment of the
+piecewise-linear CRR lattice.  3.5.0 widened the bump to a lattice tick, which stopped the collapse but
+left errors of several per cent.  Gamma is now the second difference over two lattices centred an even
+number of half-steps either side of the spot; they share the base lattice's nodes, so its node-alignment
+error cancels.
 
-The fix widens the gamma bump to span at least GAMMA_MIN_TICKS CRR lattice
-ticks, ensuring the second difference captures real curvature.
+Two real-world cases, each checked against the right truth:
+  - 'bad': S=29.74, K=47 (was returning gamma ≈ 3.75e-07).  r > q, so the call is never exercised early
+    and its gamma is the Black-Scholes one.
+  - 'control': S=26.52, K=42.  q > r, so early exercise is worth 0.5 % of the price and Black-Scholes is
+    not the truth; the finite-difference solver is.
 
-Two real-world cases are tested:
-  - 'bad': S=29.74, K=47  (was returning gamma ≈ 3.75e-07)
-  - 'control': S=26.52, K=42  (was already working; must remain correct)
-
-Gamma is validated against the Black-Scholes analytic value with a relative
-tolerance of 100%.  A wide tolerance is intentional: binomial gamma is noisy
-and the goal is simply to confirm the result has not collapsed to numerical
-noise rather than matching BSM to high precision.
+Measured at the 500-step default: within 0.15 % of the truth on both engines.
 """
 
 from datetime import date
 
 import pytest
 
-from deskpricer.pricing.american import price_american
-
 from _bsm_ref import bs_gamma as _bsm_gamma
 from _bsm_ref import sync_eval_date
+from _ql_american_ref import _solve
+
+from deskpricer.pricing.american import price_american
+from deskpricer.pricing.conventions import expiry_from_t, get_calendar, ql_date_from_iso
 
 
 # ── Test cases ───────────────────────────────────────────────────────────────
@@ -43,8 +43,16 @@ CONTROL_CASE = dict(
 )
 
 VALUATION_DATE = date(2026, 6, 10)
-GAMMA_REL_TOL = 1.00  # 100% rel tolerance vs BSM — binomial gamma is noisy; collapse is the only thing we must catch
-GAMMA_NOISE_FLOOR = 1e-4  # gamma below this is considered numerical noise
+GAMMA_REL_TOL = 0.01  # 1 % against the truth; measured 0.12 %
+
+
+def _solver_gamma(case) -> float:
+    ql_date = ql_date_from_iso(VALUATION_DATE)
+    calendar = get_calendar("null")
+    expiry = expiry_from_t(ql_date, case["t"], calendar)
+    return _solve(
+        case["s"], case["k"], case["r"], case["q"], case["v"], "call", ql_date, expiry, calendar, 0.0
+    ).gamma()
 
 
 @pytest.fixture(autouse=True)
@@ -61,60 +69,39 @@ def _sync_eval_date():
     (CONTROL_CASE, "control"),
 ])
 @pytest.mark.parametrize("engine_type", ["crr", "jr"])
-def test_american_gamma_not_noise(case, label, engine_type):
-    """CRR and JR engines must both return a gamma above the noise floor and
-    within tolerance of BSM (collapse to numerical noise is the failure mode)."""
+def test_american_gamma_matches_the_truth(case, label, engine_type):
     result = price_american(
         **case,
         valuation_date=VALUATION_DATE,
         steps=500,
         engine_type=engine_type,
+        calendar_name="null",
+    )
+    truth = _solver_gamma(case)
+    assert truth > 1e-4  # the option has real curvature, so the comparison is not vacuous
+    assert result.gamma == pytest.approx(truth, rel=GAMMA_REL_TOL), (
+        f"[{label}/{engine_type}] gamma={result.gamma:.6f} vs finite differences {truth:.6f}"
+    )
+
+
+def test_bad_case_is_the_black_scholes_gamma():
+    """r > q: this call is never exercised early, so the closed form is its truth too."""
+    result = price_american(
+        **BAD_CASE, valuation_date=VALUATION_DATE, steps=500, engine_type="crr", calendar_name="null"
     )
     bsm_ref = _bsm_gamma(
-        case["s"], case["k"], case["t"], case["r"], case["q"], case["v"]
+        BAD_CASE["s"], BAD_CASE["k"], BAD_CASE["t"], BAD_CASE["r"], BAD_CASE["q"], BAD_CASE["v"]
     )
-    assert result.gamma > GAMMA_NOISE_FLOOR, (
-        f"[{label}/{engine_type}] gamma={result.gamma:.2e} is below noise floor "
-        f"{GAMMA_NOISE_FLOOR}; BSM reference={bsm_ref:.6f}"
-    )
-    rel_err = abs(result.gamma - bsm_ref) / bsm_ref
-    assert rel_err < GAMMA_REL_TOL, (
-        f"[{label}/{engine_type}] gamma={result.gamma:.6f} deviates {rel_err*100:.1f}% "
-        f"from BSM reference={bsm_ref:.6f} (tolerance={GAMMA_REL_TOL*100:.0f}%)"
-    )
+    assert result.gamma == pytest.approx(bsm_ref, rel=GAMMA_REL_TOL)
 
 
-def test_atm_gamma_unaffected_by_fix():
-    """ATM option: gamma bump widening must not be triggered.
-
-    With GAMMA_MIN_TICKS=1, the bump is widened only when h_s < crr_tick.
-    For ATM at the default 1% spot bump with 500 steps, h_s >= crr_tick
-    so no widening occurs.  Binomial gamma at 500 steps can deviate
-    substantially from BSM; this test only verifies that gamma has not
-    collapsed to numerical noise (i.e., the fix did not accidentally
-    trigger and over-widen, nor did it fail to prevent collapse when
-    it should not have triggered at all).
-    """
+def test_atm_gamma():
+    """A short-dated at-the-money call, where gamma is largest."""
     s, k = 30.0, 30.0
     t, r, q, v = 0.5, 0.03, 0.01, 0.30
     result = price_american(
-        s=s, k=k, t=t, r=r, q=q, v=v,
-        option_type="call",
-        valuation_date=VALUATION_DATE,
-        steps=500,
-        engine_type="crr",
+        s=s, k=k, t=t, r=r, q=q, v=v, option_type="call",
+        valuation_date=VALUATION_DATE, steps=500, engine_type="crr", calendar_name="null",
     )
-    # The fix must not trigger for ATM: h_s (0.30) >= crr_tick (0.286).
-    # Gamma should be well above the noise floor.
-    assert result.gamma > GAMMA_NOISE_FLOOR, (
-        f"ATM gamma={result.gamma:.2e} is below noise floor {GAMMA_NOISE_FLOOR}; "
-        "the sub-tick fix may be incorrectly widening the ATM bump"
-    )
-    # Binomial gamma with 500 steps can deviate substantially from analytic
-    # BSM; a 2× tolerance confirms it has not collapsed.
     bsm_ref = _bsm_gamma(s, k, t, r, q, v)
-    rel_err = abs(result.gamma - bsm_ref) / bsm_ref
-    assert rel_err < 2.0, (
-        f"ATM gamma={result.gamma:.6f} deviates {rel_err*100:.1f}% from BSM={bsm_ref:.6f}; "
-        "exceeds 2× tolerance — possible unintended widening"
-    )
+    assert result.gamma == pytest.approx(bsm_ref, rel=GAMMA_REL_TOL)  # measured 0.20 %

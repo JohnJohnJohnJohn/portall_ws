@@ -71,7 +71,7 @@ Use the same command (`deskpricer-mcp`) in your client's MCP server settings. De
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `DESKPRICER_WORKERS` | `min(4, cpu_count())` | Process pool size for QuantLib pricing |
+| `DESKPRICER_WORKERS` | `min(8, cpu_count())` | Process pool size for QuantLib pricing |
 | `DESKPRICER_INLINE` | unset | Set to `1` to run pricing in-process (testing only) |
 
 ## Tool catalog

@@ -7,10 +7,12 @@ from datetime import date
 import QuantLib as ql
 
 from deskpricer.errors import InvalidInputError, UnsupportedCombinationError
+from deskpricer.pricing.american import _grid_steps
 from deskpricer.pricing.constants import (
     DEFAULT_BUMP_VOL_ABS,
     DEFAULT_STEPS,
     IV_HIGH_VOL_WARNING_THRESHOLD,
+    IV_LATTICE_BOUND_SLACK,
     IV_LATTICE_MAX_JUMP,
     IV_LATTICE_MIN_VOL_MARGIN,
     IV_LOW_VEGA_WARNING_THRESHOLD,
@@ -97,6 +99,7 @@ def compute_implied_vol(
     else:
         lower_bound, upper_bound = max(0.0, k * df_r - s * df_qb), k * df_r
     eu_lower = lower_bound
+    intrinsic = 0.0
     if style == "american":
         intrinsic, ceiling = (s - k, s) if option_type == "call" else (k - s, k)
         lower_bound, upper_bound = max(intrinsic, lower_bound), max(ceiling, upper_bound)
@@ -105,13 +108,24 @@ def compute_implied_vol(
     fallback = style == "american" and european_fallback and eu_lower <= target_price < lower_bound
     lower_bound = eu_lower if fallback else lower_bound
 
-    if target_price < lower_bound:
+    # A lattice-solved American can sit a discretisation error below the European floor, as /greeks prices an
+    # option whose time value is smaller than that error: tolerate that much, so /impliedvol takes its own price.
+    # CRR matches the drift only to first order, which adds (r - q - b)^2 T^2 / 2 of spot over steps.  Below the
+    # exercise value, and on the closed form, the floor is exact.
+    lattice_slack = (
+        (IV_LATTICE_BOUND_SLACK + 0.5 * ((r - q - b) * eff_t_grid) ** 2) * s / steps
+        if style == "american" and not fallback and lower_bound > intrinsic
+        and not american_is_european_equivalent(option_type, r, q, b)
+        else 0.0
+    )
+
+    below_floor = (f"Target price {target_price:.6f} is below the no-arbitrage lower bound "
+                   f"{lower_bound:.6f} (S={s}, K={k}, r={r}, q={q}, b={b}, T={eff_t_grid:.6f})")
+    under_floor = target_price < lower_bound  # only the lattice slack lets a price through here
+    if target_price < lower_bound - lattice_slack:
         hint = ("; valid for a European option: pass european_fallback=true to solve it as one"
                 if eu_lower <= target_price < lower_bound else "")
-        raise InvalidInputError(
-            f"Target price {target_price:.6f} is below the no-arbitrage lower bound {lower_bound:.6f} "
-            f"(S={s}, K={k}, r={r}, q={q}, b={b}, T={eff_t_grid:.6f}){hint}", field="price",
-        )
+        raise InvalidInputError(below_floor + hint, field="price")
     if target_price > upper_bound:
         raise InvalidInputError(
             f"Target price {target_price:.6f} is above the no-arbitrage upper bound {upper_bound:.6f} "
@@ -157,8 +171,9 @@ def compute_implied_vol(
         option.setPricingEngine(engine_cls(process))
     else:
         # The solve inverts this lattice directly, so steps sets its accuracy and cost (~15 tree
-        # builds) — the very lattice /greeks builds for the same request.
-        option.setPricingEngine(ql.BinomialVanillaEngine(process, ql_engine, steps))
+        # builds) — the very lattice /greeks builds for the same request, guard included.
+        lattice_steps = _grid_steps(eff_t_grid, steps)
+        option.setPricingEngine(ql.BinomialVanillaEngine(process, ql_engine, lattice_steps))
 
     def price_error(vol: float) -> float:
         """NPV(vol) - target; never raises (a C++ solver callback must not leak): undefined -> NaN, overflow -> inf."""
@@ -187,7 +202,7 @@ def compute_implied_vol(
         # exercise, so invert the requested lattice directly.  A lattice is only trustworthy while
         # its per-step jump sigma*sqrt(dt) is small, and undefined ("negative probability") below
         # ~|carry drift|*sqrt(dt) or above a jump of ~2: clamp/walk both ends in, then let Brent work.
-        dt = eff_t_grid / steps
+        dt = eff_t_grid / lattice_steps
         vol_lo = max(vol_lo, IV_LATTICE_MIN_VOL_MARGIN * abs(r - (q + b)) * math.sqrt(dt))
         vol_hi = min(vol_hi, IV_LATTICE_MAX_JUMP / math.sqrt(dt))
         while True:
@@ -199,9 +214,10 @@ def compute_implied_vol(
             vol_lo, vol_hi = vol_lo * (1.5 if math.isnan(lo_err) else 1.0), (
                 vol_hi / 1.5 if math.isnan(hi_err) else vol_hi)
         bracket.update(lo=vol_lo, hi=vol_hi)
-        if lo_err > 0.0:  # above target even at the lattice's lowest vol
+        if lo_err > 0.0:  # above target even at the lattice's lowest vol: not even the lattice's error covers it
             raise InvalidInputError(
-                _BELOW_LATTICE_MIN.format(price=target_price, lo=vol_lo, n=steps), field="price")
+                below_floor if under_floor else _BELOW_LATTICE_MIN.format(price=target_price, lo=vol_lo, n=steps),
+                field="price")
         solver = ql.Brent()
         solver.setMaxEvaluations(max_iterations)
         root = float(solver.solve(price_error, accuracy, 0.5 * (vol_lo + vol_hi), vol_lo, vol_hi))

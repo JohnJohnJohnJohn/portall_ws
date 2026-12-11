@@ -25,6 +25,7 @@ from deskpricer.pricing.constants import (
     DEFAULT_STEPS,
     IV_SOLVER_DEFAULT_ACCURACY,
     IV_SOLVER_MAX_ITERATIONS,
+    MAX_STEPS,
     MIN_T_YEARS,
     SPOT_DIVERGENCE_THRESHOLD,
 )
@@ -102,7 +103,7 @@ class _VanillaOptionCoreBase(_EngineDefaultsMixin, BaseModel):
     type: Literal["call", "put"] = Field(description="Option type")
     style: Literal["european", "american"] = Field(description="Option style")
     engine: EngineLiteral | None = Field(default=None, description="Pricing engine")
-    steps: int = Field(default=DEFAULT_STEPS, ge=10, le=5000, description="Tree/FD steps")
+    steps: int = Field(default=DEFAULT_STEPS, ge=10, le=MAX_STEPS, description="Tree/FD steps")
     calendar: CalendarLiteral = Field(
         default=DEFAULT_CALENDAR,
         description="QuantLib calendar identifier for holiday schedule and expiry rolling",
@@ -117,21 +118,22 @@ class _BumpParamsMixin(BaseModel):
         ge=1e-9,
         le=0.1,
         allow_inf_nan=False,
-        description="Relative spot bump for Greeks",
+        description="Accepted for backward compatibility; no longer used: American delta and gamma are read "
+        "off the lattice itself",
     )
     bump_vol_abs: float = Field(
         default=DEFAULT_BUMP_VOL_ABS,
         ge=1e-9,
         le=0.01,
         allow_inf_nan=False,
-        description="Absolute vol bump for Greeks",
+        description="Absolute vol bump for American vega (per 1 vol-point)",
     )
     bump_rate_abs: float = Field(
         default=DEFAULT_BUMP_RATE_ABS,
         ge=1e-9,
         le=0.01,
         allow_inf_nan=False,
-        description="Absolute rate bump for Greeks",
+        description="Absolute rate bump for American rho (per 1 rate-point)",
     )
 
 
@@ -308,7 +310,7 @@ class PnLAttributionGETRequest(_EngineDefaultsMixin, _BumpParamsMixin, BaseModel
     type: Literal["call", "put"]
     style: Literal["european", "american"]
     engine: EngineLiteral | None = Field(default=None)
-    steps: int = Field(default=DEFAULT_STEPS, ge=10, le=5000)
+    steps: int = Field(default=DEFAULT_STEPS, ge=10, le=MAX_STEPS)
     qty: float = Field(default=1.0, allow_inf_nan=False, ge=-1e12, le=1e12)
     valuation_date_t_minus_1: date | None = Field(default=None)
     valuation_date_t: date | None = Field(default=None)
@@ -333,14 +335,4 @@ class PnLAttributionGETRequest(_EngineDefaultsMixin, _BumpParamsMixin, BaseModel
     def check_time_decay(self):
         if self.t_t > self.t_t_minus_1:
             raise ValueError("t_t must not be greater than t_t_minus_1")
-        return self
-
-    @model_validator(mode="after")
-    def check_bump_size_vs_vol(self):
-        if self.cross_greeks:
-            for vol in (self.v_t_minus_1, self.v_t):
-                if vol <= self.bump_vol_abs:
-                    raise ValueError(
-                        "volatility must be greater than bump_vol_abs for cross-greeks computation"
-                    )
         return self

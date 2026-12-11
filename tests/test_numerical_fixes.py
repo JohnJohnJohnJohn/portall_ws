@@ -7,7 +7,8 @@ Covers:
 2. American lower bound is the undiscounted intrinsic (HKEX settlement case
    family).
 3. Low-vega ill-conditioning warning on deep-ITM IV solves.
-4. American cross-greeks low-steps lattice-noise warning.
+4. American cross-greeks come from a finite-difference grid, not the request's
+   lattice: independent of steps, no lattice-noise warning.
 5. Deep-ITM closed-form precision: with the day-grid T matched, prices sit on
    the discounted lower bound to ~1e-10 (the CDF saturates exactly; the
    historical "-1e-3 below bound" observation was a probe T mismatch, not
@@ -27,7 +28,7 @@ Round 3 (verification of the round-1/2 remediation):
 11. American theta/charm in the (1, 1.5]-day band (zero-maturity tree priced at
     0: theta read -price, charm -delta).
 12. Reroute requires r >= 0 for calls / allows r <= 0 for puts.
-13. Cross-greeks lattice-noise warning only when a lattice is built.
+13. Cross-greeks of a rerouted American are the closed form (no lattice).
 14. /impliedvol inverts the requested lattice itself (engine/steps matter; trustworthy
     window; root backstop) — QuantLib's impliedVolatility() used to substitute a
     default-grid FD engine.
@@ -131,7 +132,11 @@ class TestLowVegaWarning:
         assert not any("ill-conditioned" in r.message for r in caplog.records)
 
 
-class TestCrossGreeksStepWarning:
+class TestCrossGreeksWithoutLattice:
+    """American vanna and volga come from a finite-difference grid (the closed form when early exercise
+    is worthless), not from the request's lattice.  So they neither move with ``steps`` nor carry its
+    node-alignment noise, which 3.5.0 warned about below 2000 steps."""
+
     BASE = dict(
         s_t_minus_1=100, s_t=101, k=100, t_t_minus_1=1.0,
         t_t=0.9972602739726027, r_t_minus_1=0.03, r_t=0.03,
@@ -141,15 +146,22 @@ class TestCrossGreeksStepWarning:
         cross_greeks="true",
     )
 
-    def test_low_steps_warns(self, client: TestClient, caplog):
-        with caplog.at_level(logging.WARNING, logger="deskpricer"):
-            resp = _get(client, "/v1/pnl_attribution", dict(self.BASE, steps=500))
-        assert resp.status_code == 200
-        assert any("lattice-noise" in r.message for r in caplog.records)
+    def test_cross_greeks_do_not_depend_on_steps(self, client: TestClient):
+        outputs = []
+        for steps in (100, 2500):
+            resp = _get(client, "/v1/pnl_attribution", dict(self.BASE, steps=steps))
+            assert resp.status_code == 200
+            outputs.append(resp.json()["pnl_attribution"]["outputs"])
+        coarse, fine = outputs
+        assert coarse["vanna_pnl"] == pytest.approx(fine["vanna_pnl"], rel=1e-9)
+        assert coarse["volga_pnl"] == pytest.approx(fine["volga_pnl"], rel=1e-9)
+        assert abs(fine["vanna_pnl"]) > 1e-4 and abs(fine["volga_pnl"]) > 1e-5  # the comparison is not vacuous
+        assert coarse["gamma_pnl"] != fine["gamma_pnl"]  # the first-order buckets still come from the lattice
 
-    def test_high_steps_does_not_warn(self, client: TestClient, caplog):
+    @pytest.mark.parametrize("steps", [500, 2500])
+    def test_no_lattice_noise_warning(self, client: TestClient, caplog, steps):
         with caplog.at_level(logging.WARNING, logger="deskpricer"):
-            resp = _get(client, "/v1/pnl_attribution", dict(self.BASE, steps=2500))
+            resp = _get(client, "/v1/pnl_attribution", dict(self.BASE, steps=steps))
         assert resp.status_code == 200
         assert not any("lattice-noise" in r.message for r in caplog.records)
 
@@ -394,16 +406,6 @@ class TestAmericanThetaBandOnTheTree:
         ]
         assert outs[1]["theta"] == outs[0]["theta"]
         assert outs[1]["charm"] == outs[0]["charm"] == 0.0
-
-
-class TestCrossGreeksWarningOnlyOnLattice:
-    def test_rerouted_american_does_not_warn(self, client, caplog):
-        """Zero-dividend call, default steps: closed form, so 'steps' is moot."""
-        params = dict(TestCrossGreeksStepWarning.BASE, type="call", q_t_minus_1=0.0, q_t=0.0)
-        with caplog.at_level(logging.WARNING, logger="deskpricer"):
-            resp = _get(client, "/v1/pnl_attribution", params)
-        assert resp.status_code == 200, resp.text
-        assert not any("lattice-noise" in r.message for r in caplog.records)
 
 
 class TestLatticeImpliedVol:

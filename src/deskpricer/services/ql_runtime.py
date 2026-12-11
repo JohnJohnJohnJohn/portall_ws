@@ -1,11 +1,14 @@
 """QuantLib runtime helpers."""
 
 import asyncio
+import ctypes
 import logging
 import os
+import sys
 import threading
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from ctypes import wintypes
 from datetime import date
 from typing import Any
 
@@ -51,6 +54,38 @@ def _parse_workers() -> int:
     return n
 
 
+_STD_INPUT_HANDLE = -10
+_STD_OUTPUT_HANDLE = -11
+
+
+def _blank_standard_handles() -> None:
+    """Windows only: processes started from now on get NUL as standard input and output.
+
+    Windows gives every child a copy of this process's standard handles, and a
+    worker's interpreter flushes its standard input as it starts.  On a pipe
+    that flush waits for any read still pending on the pipe, so under the MCP
+    stdio transport, whose reader is always blocked reading stdin, no worker
+    ever started and every tool call timed out.  sys.stdin and sys.stdout keep
+    their own descriptors; only what a new process receives changes.
+    """
+    import msvcrt
+
+    try:
+        nul = msvcrt.get_osfhandle(os.open(os.devnull, os.O_RDWR))
+        os.set_handle_inheritable(nul, True)
+        set_std_handle = ctypes.WinDLL("kernel32", use_last_error=True).SetStdHandle
+        set_std_handle.argtypes = [wintypes.DWORD, wintypes.HANDLE]
+        set_std_handle.restype = wintypes.BOOL
+        for code in (_STD_INPUT_HANDLE, _STD_OUTPUT_HANDLE):
+            if not set_std_handle(code, nul):
+                raise ctypes.WinError(ctypes.get_last_error())
+    except OSError as exc:
+        # Not worth refusing every price for: workers still start unless a read is pending on stdin.
+        logging.getLogger("deskpricer").warning(
+            "Could not blank the standard handles for worker processes: %s", exc
+        )
+
+
 def get_pool() -> ProcessPoolExecutor:
     # Double-checked locking: safe under uvicorn's default single-threaded event
     # loop AND under multi-threaded event-loop configs (e.g. uvloop with workers).
@@ -58,6 +93,8 @@ def get_pool() -> ProcessPoolExecutor:
     if _pool is None:
         with _pool_lock:
             if _pool is None:
+                if sys.platform == "win32":
+                    _blank_standard_handles()
                 _pool = ProcessPoolExecutor(max_workers=_parse_workers())
     return _pool
 

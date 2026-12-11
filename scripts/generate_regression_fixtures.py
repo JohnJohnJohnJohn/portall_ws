@@ -39,10 +39,8 @@ def _price_leg(leg: dict) -> dict:
             style=leg["style"],
             engine=engine,
             valuation_date=val_date,
-            steps=leg.get("steps", 400),
-            bump_spot_rel=leg.get("bump_spot_rel", 0.01),
-            bump_vol_abs=leg.get("bump_vol_abs", 0.001),
-            bump_rate_abs=leg.get("bump_rate_abs", 0.001),
+            # Service defaults unless the leg says otherwise: the baseline must be what the service returns.
+            **{key: leg[key] for key in ("steps", "bump_spot_rel", "bump_vol_abs", "bump_rate_abs") if key in leg},
         )
     finally:
         ql.Settings.instance().evaluationDate = old_eval

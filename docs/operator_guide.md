@@ -20,7 +20,7 @@ curl "http://127.0.0.1:8765/v1/greeks?s=100&k=105&t=0.25&r=0.05&q=0.02&b=0.0&v=0
 # <?xml version="1.0" encoding="UTF-8"?>
 # <greeks>
 #   <meta>
-#     <service_version>3.5.0</service_version>
+#     <service_version>3.6.0</service_version>
 #     ...
 #   </meta>
 #   <inputs>...</inputs>
@@ -101,11 +101,11 @@ or append `?format=json` to the URL.
 
 DeskPricer is intentionally scoped as a **local-only desk tool**. The following are by design, not oversights:
 
-- **No finite-difference (FD) engine** — closed-form BSM (`bsm_fast`) for Europeans and equivalent Americans; binomial CRR/JR for other Americans.
+- **No finite-difference (FD) pricing engine** — closed-form BSM (`bsm_fast`) for Europeans and equivalent Americans; binomial CRR/JR for other Americans. (QuantLib's FD solver is used only for American vanna and volga.)
 - **European requires analytic** — the `engine` parameter must be `analytic` for European style; pricing uses the pure-Python BSM path (validated against QuantLib to 6 dp).
-- **Concurrent pricing via process pool** — QuantLib work runs in a `ProcessPoolExecutor` (default `min(8, cpu_count())` workers, configurable via `DESKPRICER_WORKERS`). Each worker has an isolated `Settings.instance()`. Per-task timeout defaults to 60 s, configurable via `DESKPRICER_TASK_TIMEOUT` (returns HTTP 503 `PRICING_TIMEOUT` on expiry).
+- **Concurrent pricing via process pool** — QuantLib work runs in a `ProcessPoolExecutor` (default `min(8, cpu_count())` workers, configurable via `DESKPRICER_WORKERS`). Each worker has an isolated `Settings.instance()`. On Windows the workers are given NUL as standard input and output, so that they start under the MCP stdio transport. Per-task timeout defaults to 60 s, configurable via `DESKPRICER_TASK_TIMEOUT` (returns HTTP 503 `PRICING_TIMEOUT` on expiry).
 - **Max 500 legs per portfolio** — hard limit to prevent accidental denial-of-self.
-- **Bounded bump ranges** — `bump_spot_rel` ∈ (0, 0.1], `bump_vol_abs` ∈ (0, 0.01], `bump_rate_abs` ∈ (0, 0.01].
+- **Bounded request ranges** — `steps` ∈ [10, 5000]; `bump_spot_rel` ∈ (0, 0.1] (accepted, no longer used); `bump_vol_abs` ∈ (0, 0.01]; `bump_rate_abs` ∈ (0, 0.01].
 - **No database or persistence** — all state is in-memory and per-request.
 - **No auth, TLS, or rate limiting** — binds to `127.0.0.1` only.
 

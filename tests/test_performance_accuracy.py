@@ -1,11 +1,11 @@
-"""Tests for the 3.5 performance and accuracy improvements.
+"""Tests for the accuracy and performance of the pricing engine.
 
 Covers:
 - BSM fast path (math.erf parity, d1/d2 caching)
-- Gamma sub-tick widening with collapse detection
-- Richardson extrapolation for theta/charm
+- Gamma from node-sharing lattices, with collapse detection
+- Native lattice theta and charm (the one-calendar-day change)
 - Flat 500-step default on every endpoint (no adaptive picker, no sentinel)
-- Cross-greeks NPV-only fast path
+- European cross-greeks from the closed form
 - Pool timeout (PricingTimeoutError → 503)
 """
 
@@ -157,10 +157,10 @@ class TestGammaSubTick:
         )
 
 
-# ── Richardson extrapolation ───────────────────────────────────────────────
+# ── Native lattice theta ────────────────────────────────────────────────────
 
 
-class TestRichardsonTheta:
+class TestNativeTheta:
     @pytest.fixture(autouse=True)
     def _sync_eval_date(self):
         """Aligns — and restores — QuantLib's global evaluation date.  This test
@@ -169,76 +169,75 @@ class TestRichardsonTheta:
             yield
 
     def test_theta_at_500_steps_matches_high_step_reference(self):
-        """Richardson extrapolation at 500+1000 effective steps should produce
-        theta within ~1e-5 of the asymptotic (20000-step) truth, where raw
-        500-step theta was off by ~1e-4."""
-        from deskpricer.pricing.american import _npv
+        """Theta and charm are the one-calendar-day change, read from the engine's own instantaneous
+        theta and delta on this lattice and on one maturing a day earlier.  Against the one-day revalue
+        on a 20000-step lattice the 500-step theta is within 1e-4 (measured 5.8e-5, 0.2 %); charm, a
+        plain difference of two deltas, to 1e-6.  (3.5.0 extrapolated a revalue from two step counts to
+        reach 1e-5 here, at more than three times the cost.)"""
+        from deskpricer.pricing.american import _value, price_american
         from deskpricer.pricing.conventions import (
             expiry_from_t,
             get_calendar,
             ql_date_from_iso,
         )
-        from deskpricer.pricing.american import price_american
 
         vd = date(2026, 4, 20)
         ql_date = ql_date_from_iso(vd)
         calendar = get_calendar("hong_kong")
         expiry = expiry_from_t(ql_date, 30 / 365, calendar)
 
-        # Reference: 20000-step theta
-        p_ref = _npv(100, 100, 0.05, 0, 0.20, "put", ql_date, expiry, 20000, "crr", calendar)
-        p_ref_t1 = _npv(100, 100, 0.05, 0, 0.20, "put", ql_date, expiry - 1, 20000, "crr", calendar)
-        theta_ref = p_ref_t1 - p_ref
+        def lattice(expiry_date, steps=20000):
+            return _value(100, 100, 0.05, 0, 0.20, "put", ql_date, expiry_date, steps, "crr", calendar)
 
-        # Richardson-extrapolated theta via price_american at 500 steps
+        p_ref, d_ref, _ = lattice(expiry)
+        p_ref_t1, d_ref_t1, _ = lattice(expiry - 1)
         g = price_american(
             s=100, k=100, t=30 / 365, r=0.05, q=0, v=0.20, option_type="put",
             valuation_date=vd, steps=500, engine_type="crr",
         )
-        # Richardson should be much closer to truth than the raw 500-step value.
-        rich_err = abs(g.theta - theta_ref)
-        # Raw 500-step error is ~8e-6 (from prior calibration); Richardson at
-        # 500+1000 effective should be tighter than that.
-        assert rich_err < 1e-5, (
-            f"Richardson theta={g.theta:.6f}, truth={theta_ref:.6f}, "
-            f"err={rich_err:.2e} (expected < 1e-5)"
+        assert abs(g.theta - (p_ref_t1 - p_ref)) < 1e-4, (
+            f"theta={g.theta:.6f}, reference={p_ref_t1 - p_ref:.6f}"
         )
+        assert abs(g.charm - (d_ref_t1 - d_ref)) < 1e-5
 
 
-# ── Cross-greeks NPV-only path correctness ─────────────────────────────────
+# ── Cross-greeks closed form ────────────────────────────────────────────────
 
 
-class TestCrossGreeksNPVOnly:
-    def test_vanna_volga_still_match_bsm(self):
-        """After routing cross-greeks through the NPV-only fast path, the
-        numerical vanna/volga must still agree with the BSM closed-form."""
-        from datetime import date
-
-        from _bsm_ref import sync_eval_date
-        from _bsm_ref import (
-            bs_vanna_per_dollar_per_point,
-            bs_volga_per_point_sq,
-        )
+class TestCrossGreeksClosedForm:
+    @pytest.mark.parametrize("days", [7, 30, 365])
+    @pytest.mark.parametrize("option_type", ["call", "put"])
+    def test_vanna_volga_are_second_derivatives_of_the_price(self, days, option_type):
+        """A European option's vanna and volga are the Black-Scholes closed form.  Check them against
+        central differences of the reference price, which shares no formula with them.  (Before 3.6.0
+        they were differences of the service's own price over a 1 % spot stencil, which put a one-week
+        option's vanna up to 36 % out.)"""
+        from _bsm_ref import bs_price, sync_eval_date
         from deskpricer.pricing.cross_greeks import compute_cross_greeks
-        from deskpricer.pricing.engine import price_vanilla
 
-        s, k, t, r, q, v = 100.0, 100.0, 0.25, 0.05, 0.0, 0.20
+        s, k, r, q, v = 100.0, 100.0, 0.05, 0.0, 0.20
+        t = days / 365.0
         val_date = date(2026, 4, 20)
         with sync_eval_date(val_date):
-            base = price_vanilla(
-                s=s, k=k, t=t, r=r, q=q, v=v, option_type="call",
-                style="european", engine="analytic", valuation_date=val_date,
-            )
-            vanna_num, volga_num = compute_cross_greeks(
-                base_price=base.price, s=s, k=k, t=t, r=r, q=q, v=v,
-                option_type="call", style="european", engine="analytic",
-                valuation_date=val_date,
+            vanna, volga = compute_cross_greeks(
+                s=s, k=k, t=t, r=r, q=q, v=v, option_type=option_type, style="european",
+                valuation_date=val_date, calendar_name="null",
             )
 
-        vanna_bsm = bs_vanna_per_dollar_per_point(s, k, t, r, q, v)
-        volga_bsm = bs_volga_per_point_sq(s, k, t, r, q, v)
-        assert vanna_num == pytest.approx(vanna_bsm, rel=0.02)
-        assert volga_num == pytest.approx(volga_bsm, rel=0.02)
+        # Narrow: the spot stencil's truncation error goes as (ds / (S sigma sqrt(T)))^2, which a
+        # one-week option at a 0.1 % stencil makes 1e-3.
+        ds, dv_vanna, dv_volga = 1e-5 * s, 1e-4, 3e-4  # 0.001 % of spot; 0.01 and 0.03 vol-point
+
+        def price(spot: float, vol: float) -> float:
+            return bs_price(spot, k, t, r, q, vol, option_type)
+
+        vanna_fd = (
+            price(s + ds, v + dv_vanna) - price(s + ds, v - dv_vanna)
+            - price(s - ds, v + dv_vanna) + price(s - ds, v - dv_vanna)
+        ) / (4 * ds * dv_vanna) / 100.0
+        volga_fd = (price(s, v + dv_volga) - 2 * price(s, v) + price(s, v - dv_volga)) / dv_volga**2 / 1e4
+        assert vanna == pytest.approx(vanna_fd, rel=1e-5)
+        assert volga == pytest.approx(volga_fd, rel=1e-5)
 
 
 # ── Pool timeout ───────────────────────────────────────────────────────────

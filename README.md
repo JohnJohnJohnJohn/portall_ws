@@ -1,4 +1,4 @@
-# DeskPricer v3.5.0
+# DeskPricer v3.6.0
 
 Local HTTP pricing microservice for vanilla European and American equity options. Designed for Excel `WEBSERVICE` + `FILTERXML` integration — no VBA, no Bloomberg terminal calls inside the service.
 
@@ -75,7 +75,7 @@ Expected output for the curl call (XML):
 <?xml version="1.0" encoding="UTF-8"?>
 <greeks>
   <meta>
-    <service_version>3.5.0</service_version>
+    <service_version>3.6.0</service_version>
     <quantlib_version>1.42.1</quantlib_version>
     <engine>analytic</engine>
     <valuation_date>2026-06-10</valuation_date>
@@ -96,7 +96,7 @@ Expected output for the curl call (XML):
     <delta>0.356244</delta>
     <gamma>0.037206</gamma>
     <vega>0.185519</vega>
-    <theta>-0.033315</theta>
+    <theta>-0.023042</theta>
     <rho>0.083111</rho>
     <charm>-0.001241</charm>
   </outputs>
@@ -147,6 +147,8 @@ Each sheet has the actual `WEBSERVICE` and `FILTERXML` formulas pre-loaded. Just
 **Time to expiry (`t`)**: Supplied in years under ACT/365. Internally converted to calendar days (`round(t * 365)`) with a hard floor of 1 day, then rolled to the next business day using the chosen calendar (`hong_kong` by default). Theta and charm are computed per calendar day, not per business day.
 
 **PnL attribution**: `calendar_days` represents the actual elapsed calendar-day hold period. `theta_pnl = theta × calendar_days_elapsed`. If both valuation dates are omitted, `calendar_days` defaults to 1. Provide explicit dates for multi-day hold accuracy.
+
+**American options**: priced on a binomial lattice, 500 steps by default. Delta, gamma, theta and charm are read from the lattice itself and vanna and volga from a finite-difference solver; at the default they are within 0.5 % of a reference solution at the 90th percentile (vega 1.6 %, charm 4.5 %) and 5 % at worst, except within about a day of the early-exercise boundary. Vega and rho are per vol / rate point as for Europeans. `bump_spot_rel` is accepted and no longer used. Measured accuracy and what remains open: [`docs/numerical_analysis.md`](docs/numerical_analysis.md).
 
 ---
 
@@ -389,9 +391,9 @@ Excel receives XML by default. For JSON, send `Accept: application/json` or `?fo
 
 ## Limitations
 
-- **Pricing engines** — closed-form BSM for Europeans and equivalent Americans; binomial CRR/JR for other Americans. Implied vol inverts the same engine the caller requests (binomial, 500 steps by default, for other Americans).
-- **Concurrent QuantLib via process pool** — default `min(4, cpu_count())` workers (`DESKPRICER_WORKERS`). Portfolio legs batch in a single worker call per request.
-- **Bounded bump ranges** — `bump_spot_rel` ≤ 0.1, `bump_vol_abs` ≤ 0.01, `bump_rate_abs` ≤ 0.01.
+- **Pricing engines** — closed-form BSM for Europeans and equivalent Americans; binomial CRR/JR for other Americans; QuantLib's finite-difference solver for American vanna and volga. Implied vol inverts the same engine the caller requests (binomial, 500 steps by default, for other Americans).
+- **Concurrent QuantLib via process pool** — default `min(8, cpu_count())` workers (`DESKPRICER_WORKERS`). Portfolio legs batch in a single worker call per request.
+- **Bounded request ranges** — `steps` 10–5000; `bump_spot_rel` ≤ 0.1 (accepted, no longer used), `bump_vol_abs` ≤ 0.01, `bump_rate_abs` ≤ 0.01.
 - **No database or persistence** — all state is in-memory per-request.
 - **No auth, TLS, or rate limiting** — local-only by design.
 
@@ -421,7 +423,9 @@ If you need any of these features, DeskPricer is the wrong tool. Use a proper AP
 
 ### Why QuantLib runs in a process pool
 
-QuantLib's Python bindings rely on a single process-global `Settings.instance()` object. Rather than serializing all requests with an `asyncio.Lock`, DeskPricer dispatches QuantLib work to a `ProcessPoolExecutor`. Each worker process has its own isolated settings, so concurrent agent or Excel calls can price in parallel without corrupting evaluation dates. Pool size defaults to `min(4, cpu_count())` and is configurable via `DESKPRICER_WORKERS`.
+QuantLib's Python bindings rely on a single process-global `Settings.instance()` object. Rather than serializing all requests with an `asyncio.Lock`, DeskPricer dispatches QuantLib work to a `ProcessPoolExecutor`. Each worker process has its own isolated settings, so concurrent agent or Excel calls can price in parallel without corrupting evaluation dates. Pool size defaults to `min(8, cpu_count())` and is configurable via `DESKPRICER_WORKERS`.
+
+On Windows the pool is made only after the service's Win32 standard input and output handles are pointed at NUL. Windows gives every child a copy of its parent's standard handles, and a worker's interpreter flushes its standard input as it starts; under the MCP stdio transport, where a read is always pending on stdin, that flush never returned and every tool call timed out (fixed in 3.6.0).
 
 Europeans and economically equivalent Americans bypass QuantLib entirely and use a pure-Python BSM implementation (`bsm_fast`), validated against QuantLib to six decimal places.
 

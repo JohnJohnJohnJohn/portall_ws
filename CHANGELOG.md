@@ -1,6 +1,120 @@
 # Changelog
 
-## Unreleased
+## 3.6.0 — 2026-12-11
+
+### Changed — American numerics (round-4 numerical review)
+
+All figures are against a finite-difference reference that shares no lattice with the pricer, over a 240-case grid at the default of 500 steps, quoted median / p90 / max. Evidence: `docs/numerical_analysis_report.md` §13. What is still open: `docs/numerical_analysis.md`.
+
+- **The American lattice always reaches maturity.** QuantLib's binomial engine drops
+  its final time step when `T/steps` rounds down in floating point
+  (`N·fl(T/N) < T`), which happens on about 4.5 % of (step count, expiry) pairs —
+  15 of 730 expiry days at 500 steps. On those days the American *price* was up to
+  0.6 % too low and below the European value, and theta, charm and PnL attribution,
+  which compare two maturities, were wrong by 50–500 %. The step count is now
+  widened by 2–18 steps, keeping its parity, to the first count whose grid reaches
+  the maturity; `/greeks`, `/impliedvol` and the gamma stencil all build it. The
+  American value is never below the European value on its own lattice (was 54 of
+  730 days at 100 steps, 15 at 500).
+- **American delta, gamma, theta and charm are read from the lattice itself.**
+  Delta is QuantLib's own, from the first step of the tree. Gamma is the second
+  difference over the base lattice and two lattices that share its nodes, so the
+  lattice's node-alignment error cancels. Theta and charm are the one-calendar-day
+  change, taken from the engine's own instantaneous theta and delta on the expiry
+  lattice and on one maturing a day earlier; within the lattice's resolution of
+  the early-exercise boundary they fall back to the one-day difference of the
+  lattice prices. Relative error before → after, puts (calls): delta 0.12 / 0.9 /
+  2.1 % → 0.012 / 0.04 / 0.25 % (0.06 / 0.97 / 2.2 → 0.005 / 0.09 / 0.40); gamma
+  3.1 / 8.2 / 10.3 % → 0.09 / 0.39 / 0.61 % (5.0 / 10.6 / 10.8 → 0.09 / 0.30 /
+  0.63); theta 0.9 / 13 / 112 % → 0.17 / 0.51 / 7.6 % (0.45 / 6.5 / 84 → 0.09 /
+  0.29 / 1.4); charm 21 / 578 / 94 300 % → 0.97 / 4.5 / 18.6 % (12 / 162 / 30 674
+  → 0.81 / 3.9 / 13.2). The Richardson extrapolation over 2N steps and the
+  price-only lattice path are gone.
+- **An American that should be exercised now reports exact Greeks.** When the
+  lattice prices an in-the-money American at its exercise value, delta is ±1 and
+  theta, charm, gamma, vega and rho are 0.
+- **American vanna and volga come from QuantLib's finite-difference solver**
+  (800 × 400 grid), which has no lattice nodes; they no longer depend on `steps`
+  or on any bump parameter. Error on puts: vanna 12 / 56 / 178 % → 0.12 / 0.50 /
+  8.9 %, volga 44 / 93 / 221 % → 0.11 / 0.59 / 3.9 %.
+- **European vanna and volga are the closed form.** They were finite differences
+  of the price over a 1 % spot stencil, which put a one-week option's vanna 36 %
+  out (error p90 8.7 % over 144 cases). `vanna_pnl` and `volga_pnl` of European
+  options change accordingly; no other European output moves.
+- **`bump_vol_abs` defaults to 0.5 vol-points (was 0.1).** The American vega is a
+  difference of two lattices whose nodes realign as σ changes; the wider bump
+  halves the error (p90 3.5 % → 1.4 %).
+- **`bump_spot_rel` is accepted and no longer used.** Delta, gamma, theta and charm
+  do not depend on a spot bump. It will be withdrawn at the next major version.
+- **`/impliedvol` takes `/greeks`' price at the American floor.** A lattice-priced
+  American whose early-exercise premium is zero is worth its no-arbitrage floor
+  minus the lattice's own error; `/impliedvol` rejected that price with 400 "below
+  the no-arbitrage lower bound". It is now passed to the solver, which returns the
+  vol (a 10 % input reads 9.99 %; `vega_at_iv` near 0 says the price carries
+  almost no volatility information) or refuses if the lattice cannot reproduce it.
+- **`steps` is capped at 5 000** (was unbounded), and `bump_vol_abs` no longer has
+  to be smaller than the volatility.
+- **Messages.** A volatility too low for the CRR tree (below about
+  `|r − q − b|·√(T/steps)`) is refused with the threshold and the remedy —
+  `engine=binomial_jr` or more steps — instead of "Pricing failed for the given
+  inputs", and the message says when the failing lattice was the vega's down bump.
+  The low-steps warning names the step count to use.
+- **Performance.** An American `/greeks` call takes ≈11 ms at 500 steps (was ≈55)
+  and ≈110 ms at 2000 (was ≈850): eight lattice builds instead of eighteen.
+  `/pnl_attribution` with American cross-greeks: ≈75 ms (was ≈123).
+
+**Removed:** `RICHARDSON_MAX_STEPS`, `GAMMA_MIN_TICKS`, `GAMMA_NOISE_FLOOR`,
+`AMERICAN_CROSS_GREEKS_MIN_STEPS`; `price_vanilla_npv`; the
+`volatility must be greater than bump_vol_abs` validator; the cross-greeks
+low-steps warning.
+
+**What else callers see:** `steps` may be built 2–18 higher than requested;
+`/impliedvol` returns 200 where it returned 400 for a floor price; `v ≤
+bump_vol_abs` with `cross_greeks=true` returns 200 instead of 422; `steps > 5000`
+returns 422. The XML/JSON response shape is unchanged. The American golden values
+and the desk regression fixtures were regenerated.
+
+**Docs:** `docs/numerical_analysis.md` rewritten as the state at 3.6.0 (closed
+items with before/after, eight open items); `docs/numerical_analysis_report.md`
+gains §13, the result of the change, and three corrections; `CONVENTIONS.md`
+(gamma, theta, charm, vanna, volga, constants, numerical methods, IV floor);
+`docs/api.md` (parameters, accuracy guidance, cross-greeks, and three example
+blocks that showed stale values); `docs/architecture.md`; `README.md`.
+
+**Tests:** new `tests/test_american_reference.py` compares the service with a
+finite-difference oracle (`tests/_ql_american_ref.py`) and holds each property
+above; a real stdio session and a worker-start regression cover the MCP fix
+below; 508 tests in total.
+
+### Fixed — MCP server
+
+- **Every tool call of `deskpricer-mcp` timed out on Windows (60 s, then
+  `PRICING_TIMEOUT`).** The pool and the stdio transport have both had this
+  shape since the server appeared in 3.4.0. The server answered `initialize`
+  and `tools/list`, but no pool worker ever started.
+  Windows gives every child a copy of its parent's standard input and output
+  handles, and a worker's interpreter flushes its standard input as it starts;
+  under the stdio transport a read is always pending on that pipe, so the flush
+  never returned. The pool is now created only after the service's Win32
+  standard input and output handles point at NUL (`ql_runtime.get_pool()`); the
+  service's own `sys.stdin`/`sys.stdout` are unchanged. The mechanism is
+  Windows-specific. The suite had not caught it because it dispatched the
+  tools in-process with pricing inline; `TestMcpStdioSession` now runs a real
+  session against a child server, and `test_worker_pool.py` starts a worker
+  with a read pending on stdin.
+- **`DESKPRICER_WORKERS` was documented with the default
+  `min(4, cpu_count())`** in the README, `docs/architecture.md` and
+  `docs/mcp_quickstart.md`; the code's default is `min(8, cpu_count())`.
+
+### Fixed — packaging
+
+- **`deskpricer-mcp` crashed at startup on a fresh install.** `mcp>=1.0` had no
+  upper bound and pip now resolves it to the 2.x SDK, which replaced the server
+  API `deskpricer/mcp_server.py` is written against (`Server.list_tools()` and
+  `Server.call_tool()` no longer exist); the release workflow's test step failed
+  the same way, with the 18 MCP tests. The dependency is now `mcp>=1.0,<2`.
+  HTTP pricing never imports the SDK and was unaffected. Porting the server to
+  the 2.x SDK is open.
 
 ### Fixed
 
@@ -87,6 +201,8 @@
     200–811 steps there: 3.9e-3 → 1.5e-3 at 1 year); slightly worse at 7–30
     days, where it used 2000 (≤ 1.8e-4 → ≤ 7.3e-4).
   - Cost: ≈55 ms per American leg with full Greeks, flat across maturities
+    (≈11 ms after "American delta, gamma, theta and charm are read from the
+    lattice itself" above)
     (was 6–13 ms at 1+ years, 750–785 ms at 5 weeks or less). A 500-leg
     American book takes ≈23 s at the default against the 60 s task timeout;
     `steps=1000` (≈92 s) exceeds it.
@@ -139,6 +255,9 @@
   carry no vol information; ~0.01 of price noise maps to >1 vol-point).
 - **American cross-greeks low-steps warning** — below 2000 steps, volga is
   lattice-noise dominated; callers are warned to treat it as indicative.
+  *(Withdrawn again before this release: the cross-greeks no longer use the
+  lattice — see "American vanna and volga come from QuantLib's finite-difference
+  solver" above.)*
 
 ### Docs
 

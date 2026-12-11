@@ -3,6 +3,8 @@
 import math
 from datetime import date
 
+import pytest
+
 from _conventions_ref import annual_business_days
 from deskpricer.pricing.cross_greeks import compute_cross_greeks
 from _ql_european_ref import price_european
@@ -13,7 +15,9 @@ from _bsm_ref import (
     bs_call,
     bs_delta_call,
     bs_rho_call_per_point,
+    bs_vanna_per_dollar_per_point,
     bs_vega_per_point,
+    bs_volga_per_point_sq,
     sync_eval_date as _sync_eval_date,
 )
 
@@ -176,80 +180,54 @@ class TestThetaCharmSign:
 
 
 class TestCrossGreeks:
-    """Tests 11-12: vanna and volga properties."""
+    """Tests 11-12: vanna and volga."""
+
+    @staticmethod
+    def _cross(S, K, T, r, q, sigma, option_type="call"):
+        # Date 2024-01-02
+        return compute_cross_greeks(
+            s=S, k=K, t=T, r=r, q=q, v=sigma, option_type=option_type, style="european",
+            valuation_date=date(2024, 1, 2), calendar_name="null",
+        )
 
     def test_vanna_sign_otm_call(self):
         # q=0.02, date=2024-01-02
         S, K, T, r, q, sigma = 90.0, 100.0, 0.5, 0.05, 0.02, 0.20
-        valuation_date = date(2024, 1, 2)
-        with _sync_eval_date(valuation_date):
-            base = price_vanilla(
-                s=S,
-                k=K,
-                t=T,
-                r=r,
-                q=q,
-                v=sigma,
-                option_type="call",
-                style="european",
-                engine="analytic",
-                valuation_date=valuation_date,
-                calendar_name="null",
-            )
-            vanna, _ = compute_cross_greeks(
-                base_price=base.price,
-                s=S,
-                k=K,
-                t=T,
-                r=r,
-                q=q,
-                v=sigma,
-                option_type="call",
-                style="european",
-                engine="analytic",
-                valuation_date=valuation_date,
-                calendar_name="null",
-            )
+        with _sync_eval_date(date(2024, 1, 2)):
+            vanna, _ = self._cross(S, K, T, r, q, sigma)
         assert vanna > 1e-8
 
-    def test_volga_non_negative(self):
-        # Three sub-cases: ATM, OTM, deep ITM; all calls; q=0.02; date=2024-01-02.
-        valuation_date = date(2024, 1, 2)
-        cases = [
-            (100.0, 100.0),  # ATM
-            (90.0, 100.0),  # OTM
-            (120.0, 100.0),  # deep ITM
-        ]
-        for S, K in cases:
-            with _sync_eval_date(valuation_date):
-                base = price_vanilla(
-                    s=S,
-                    k=K,
-                    t=0.5,
-                    r=0.05,
-                    q=0.02,
-                    v=0.20,
-                    option_type="call",
-                    style="european",
-                    engine="analytic",
-                    valuation_date=valuation_date,
-                    calendar_name="null",
-                )
-                _, volga = compute_cross_greeks(
-                    base_price=base.price,
-                    s=S,
-                    k=K,
-                    t=0.5,
-                    r=0.05,
-                    q=0.02,
-                    v=0.20,
-                    option_type="call",
-                    style="european",
-                    engine="analytic",
-                    valuation_date=valuation_date,
-                    calendar_name="null",
-                )
-            assert volga >= -1e-8, f"volga negative for S={S}, K={K}"
+    @pytest.mark.parametrize(
+        "S, positive",
+        [
+            (100.0, True),  # ATM spot
+            (90.0, True),  # OTM
+            (120.0, True),  # deep ITM
+            (100.0 * math.exp(-0.03 * 0.5), False),  # ATM forward (K = S e^((r-q)T)): d1 = -d2
+        ],
+    )
+    def test_volga_sign_follows_d1_times_d2(self, S, positive):
+        """Volga is vega * d1 * d2 / sigma: positive in the wings, negative between d1 = 0 and d2 = 0
+        (a band around ATM-forward), so it is not non-negative for every vanilla option."""
+        # q=0.02, date=2024-01-02
+        with _sync_eval_date(date(2024, 1, 2)):
+            _, volga = self._cross(S, 100.0, 0.5, 0.05, 0.02, 0.20)
+        assert (volga > 0) == positive, volga
+
+    @pytest.mark.parametrize("option_type", ["call", "put"])
+    @pytest.mark.parametrize("days", [7, 30, 365, 1825])
+    def test_european_cross_greeks_are_the_closed_form(self, option_type, days):
+        """A European option's vanna and volga are the Black-Scholes formulas.  Finite differences of the
+        price, which is what these were before 3.6.0, were up to 36 % out for a one-week option."""
+        t = days / 365.0
+        with _sync_eval_date(date(2024, 1, 2)):
+            vanna, volga = self._cross(97.0, 100.0, t, 0.05, 0.02, 0.30, option_type)
+        assert vanna == pytest.approx(
+            bs_vanna_per_dollar_per_point(97.0, 100.0, t, 0.05, 0.02, 0.30), rel=1e-9, abs=1e-15
+        )
+        assert volga == pytest.approx(
+            bs_volga_per_point_sq(97.0, 100.0, t, 0.05, 0.02, 0.30), rel=1e-9, abs=1e-15
+        )
 
 
 class TestPnLAttributionClosure:
@@ -280,7 +258,6 @@ class TestPnLAttributionClosure:
                 calendar_name="null",
             )
             vanna_0, volga_0 = compute_cross_greeks(
-                base_price=greeks_0.price,
                 s=S0,
                 k=K,
                 t=T0,
@@ -289,7 +266,6 @@ class TestPnLAttributionClosure:
                 v=sigma0,
                 option_type="call",
                 style="european",
-                engine="analytic",
                 valuation_date=valuation_date,
                 calendar_name="null",
             )

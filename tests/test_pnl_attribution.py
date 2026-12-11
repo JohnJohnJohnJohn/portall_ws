@@ -351,44 +351,26 @@ class TestPnLAttribution:
         assert resp.json()["error"]["code"] == "INVALID_INPUT"
 
     @pytest.mark.parametrize(
-        "v_t_minus_1, v_t, bump_vol_abs, cross_greeks, should_fail",
+        "v_t_minus_1, v_t, bump_vol_abs",
         [
-            (0.002, 0.002, 0.001, True, False),  # both > bump — valid
-            (0.001, 0.001, 0.001, True, True),  # v == bump — boundary rejection
-            (0.0005, 0.002, 0.001, True, True),  # v < bump — rejection
-            (0.001, 0.001, 0.001, False, False),  # cross_greeks=False — no check
+            (0.002, 0.002, 0.001),  # vol well above the bump
+            (0.01, 0.01, 0.01),  # vol == bump: rejected before 3.6.0, when cross-greeks used the lattice
+            (0.005, 0.005, 0.01),  # vol < bump
         ],
     )
-    def test_bump_size_vs_vol_validator(
-        self, v_t_minus_1, v_t, bump_vol_abs, cross_greeks, should_fail
+    def test_vol_at_or_below_bump_is_accepted_with_cross_greeks(
+        self, client: TestClient, v_t_minus_1, v_t, bump_vol_abs
     ):
-        """PnLAttributionGETRequest must reject vol <= bump_vol_abs when cross_greeks=True."""
-        from pydantic import ValidationError
-
-        from deskpricer.schemas import PnLAttributionGETRequest
-
-        base = {
-            "s_t_minus_1": 100.0,
-            "s_t": 100.0,
-            "k": 100.0,
-            "t_t_minus_1": 0.25,
-            "t_t": 0.25,
-            "r_t_minus_1": 0.05,
-            "r_t": 0.05,
-            "q_t_minus_1": 0.0,
-            "q_t": 0.0,
-            "type": "call",
-            "style": "european",
-            "bump_vol_abs": bump_vol_abs,
-            "cross_greeks": cross_greeks,
-        }
-        if should_fail:
-            with pytest.raises(ValidationError) as exc_info:
-                PnLAttributionGETRequest(**base, v_t_minus_1=v_t_minus_1, v_t=v_t)
-            assert "volatility must be greater than bump_vol_abs" in str(exc_info.value)
-        else:
-            req = PnLAttributionGETRequest(**base, v_t_minus_1=v_t_minus_1, v_t=v_t)
-            assert req.v_t_minus_1 == v_t_minus_1
+        """Cross-greeks are a closed form (European) or a finite-difference grid (American); neither uses
+        bump_vol_abs, so a volatility at or below the bump is no longer a validation error."""
+        params = self._base_params(
+            v_t_minus_1=v_t_minus_1, v_t=v_t, bump_vol_abs=bump_vol_abs, cross_greeks=True
+        )
+        resp = self._get(client, params, json_format=True)
+        assert resp.status_code == 200, resp.text
+        outputs = resp.json()["pnl_attribution"]["outputs"]
+        assert outputs["vanna_pnl"] == pytest.approx(0.0, abs=1e-12)  # no vol move
+        assert outputs["volga_pnl"] == pytest.approx(0.0, abs=1e-12)
 
     def test_calendar_field_accepted(self, client: TestClient):
         """Specifying calendar=us_nyse should be accepted and echoed back in non-default inputs."""
@@ -448,10 +430,15 @@ class TestPnLAttribution:
         assert results[1] == pytest.approx(results[0] * 2.0, rel=1e-4)
 
     def test_cross_greeks_vol_bump_capped_warning(self, client: TestClient, caplog):
-        """Low vol triggers the v*0.5 cap in cross-greeks; a warning must be emitted."""
+        """Low vol caps the American vega bump at half the volatility; a warning must be emitted.
+        (A put, since a zero-dividend call is priced on the closed form; JR because the CRR tree cannot
+        price this volatility at 500 steps.)"""
         import logging
 
-        params = self._base_params(v_t_minus_1=0.0015, v_t=0.0015, cross_greeks=True)
+        params = self._base_params(
+            v_t_minus_1=0.0015, v_t=0.0015, cross_greeks=True, style="american", type="put",
+            engine="binomial_jr",
+        )
         with caplog.at_level(logging.WARNING, logger="deskpricer"):
             resp = client.get(
                 "/v1/pnl_attribution", params=params, headers={"Accept": "application/json"}

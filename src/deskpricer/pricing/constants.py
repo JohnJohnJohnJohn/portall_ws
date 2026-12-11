@@ -13,6 +13,9 @@ DEFAULT_STEPS: int = 500
 """CONVENTIONS.md §4.1: Default lattice steps on every endpoint — the value actually used,
 so /greeks and /impliedvol share one lattice by default."""
 
+MAX_STEPS: int = 5000
+"""Largest step count a request may carry (the request schema's cap)."""
+
 MIN_RECOMMENDED_STEPS: int = 100
 """CONVENTIONS.md §4.1: Below this absolute step count a warning is logged: gamma/theta
 accuracy degrades noticeably regardless of maturity."""
@@ -24,8 +27,9 @@ logged because gamma/theta accuracy degrades noticeably."""
 DEFAULT_BUMP_SPOT_REL: float = 0.01
 """CONVENTIONS.md §4: 1% relative spot bump; large enough to avoid noise, small enough for accurate FD."""
 
-DEFAULT_BUMP_VOL_ABS: float = 0.001
-"""CONVENTIONS.md §4: 0.1 vol-point absolute vol bump (0.1% decimal)."""
+DEFAULT_BUMP_VOL_ABS: float = 0.005
+"""CONVENTIONS.md §4: 0.5 vol-point absolute vol bump (0.5% decimal).  The American vega is a difference of two
+lattices whose nodes realign as sigma changes; the wider bump averages that out (vega error p90 3.7 % -> 1.5 %)."""
 
 DEFAULT_BUMP_RATE_ABS: float = 0.001
 """CONVENTIONS.md §4: 0.1 rate-point absolute rate bump (0.1% decimal)."""
@@ -68,10 +72,10 @@ IV_LOW_VEGA_WARNING_THRESHOLD: float = 0.01
 as ill-conditioned: dIV/dPrice = 1/vega, so below this threshold ~0.01 of
 price noise maps to more than 1 vol-point of IV error (deep-ITM/OTM regime)."""
 
-AMERICAN_CROSS_GREEKS_MIN_STEPS: int = 2000
-"""Minimum binomial steps for trustworthy American cross-greeks.  Below this,
-the second vol difference (volga) is dominated by lattice noise rather than
-the option's actual vol convexity; a warning is logged."""
+IV_LATTICE_BOUND_SLACK: float = 0.05
+"""How far below its European floor an American target may sit, as a fraction of spot over steps, and still be
+taken as a price at the floor.  The lattice sits that far below the floor when the option's time value is smaller
+than its discretisation error."""
 
 IV_REPRICE_RELATIVE_TOLERANCE: float = 0.001
 """CONVENTIONS.md §4: Relative tolerance (0.1% of target price) for IV reprice verification."""
@@ -88,34 +92,20 @@ IV_SOLVER_DEFAULT_ACCURACY: float = 1e-4
 IV_SOLVER_MAX_ITERATIONS: int = 1000
 """Maximum Brent iterations; sufficient for all practical BSM IV searches."""
 
-GAMMA_MIN_TICKS: int = 3
-"""Number of CRR/JR lattice ticks the *fallback* gamma bump spans.
+LATTICE_STEP_SEARCH: int = 64
+"""Step counts searched above the requested one when QuantLib's time grid stops short of the maturity
+(``american._grid_steps``).  The largest offset the API domain needs is 18 (checked over every step count
+10..5000 for expiries to 100 years), so 62 leaves a wide margin."""
 
-When the fine delta-style bump h_s = bump_spot_rel * S is smaller than a
-small multiple of the CRR lattice tick size, the three spot reprices used
-in the second-difference gamma formula can all land on the same locally-
-linear segment of the piecewise-linear binomial surface, collapsing
-gamma to numerical noise.  american.py computes both a fine gamma and a
-wider gamma (h_s_wide = max(h_s, GAMMA_MIN_TICKS * crr_tick)); if the fine
-gamma has collapsed (below GAMMA_NOISE_FLOOR and discrepant from the wide
-gamma), the wide gamma is reported instead.  See american.py for details.
-"""
+GAMMA_STENCIL_TICKS: int = 2
+"""Half-width of the American gamma stencil, in tree half-steps (one half-step = sigma * sqrt(dt) of log-spot).
+The two side lattices then have the base lattice's nodes, so its node-alignment error cancels in the second
+difference; an odd count would not.  Must be even."""
 
-GAMMA_NOISE_FLOOR: float = 1e-4
-"""Gamma values below this threshold are treated as numerical noise.
+CROSS_GREEKS_GRID: tuple[int, int, int] = (800, 400, 30)
+"""Finite-difference grid for American vanna and volga: time steps, spot steps, damping steps."""
 
-Used by the runtime collapse detector in american.py to decide whether to
-fall back to the wider-bump gamma estimate.  Tuned to be well below any
-realistic equity-option gamma (typical ATM gamma is 0.01-0.10) but above
-the noise floor of the binomial second difference (~1e-7).
-"""
-
-RICHARDSON_MAX_STEPS: int = 5000
-"""Upper bound on the 2N-step Richardson extrapolation for theta/charm.
-
-american.py applies Richardson extrapolation to cancel the leading O(1/N)
-binomial error in theta and charm, doubling the step count from N to 2N.
-This cap (matching the schema's overall steps cap of 5000) prevents the
-doubling from silently exceeding sane limits.  When N > RICHARDSON_MAX_STEPS/2
-the extrapolation is skipped and raw N-step values are used.
-"""
+CROSS_GREEKS_VOL_BUMP: float = 0.005
+"""Vol half-width of the American vanna stencil, in vol (0.5 vol-point); volga uses twice that.  Vanna is a
+first difference of the solver's delta and is truncation-limited; volga is a second difference of its prices
+and noise-limited."""

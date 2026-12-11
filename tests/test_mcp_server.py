@@ -1,9 +1,17 @@
 """MCP server tool registration, dispatch, and spec-compliance tests."""
 
 import asyncio
+import itertools
 import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
 from datetime import date
-from importlib.metadata import entry_points
+from importlib.metadata import entry_points, version
+from pathlib import Path
 
 import pytest
 
@@ -262,3 +270,94 @@ class TestMcpToolExecution:
         assert result.isError
         err = json.loads(result.content[0].text)["error"]
         assert err["code"] == "INVALID_INPUT"
+
+
+class TestMcpStdioSession:
+    """The server as an MCP host runs it: a child process speaking JSON-RPC over pipes, pricing in the pool."""
+
+    def test_initialize_list_and_price(self):
+        env = {k: v for k, v in os.environ.items() if k != "DESKPRICER_INLINE"}
+        src = str(Path(__file__).resolve().parents[1] / "src")
+        env["PYTHONPATH"] = os.pathsep.join([src, env.get("PYTHONPATH", "")]).strip(os.pathsep)
+        env["DESKPRICER_TASK_TIMEOUT"] = "30"
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "deskpricer.mcp_server"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+        )
+        replies = queue.Queue()
+
+        def forward():
+            for line in proc.stdout:
+                replies.put(line)
+
+        threading.Thread(target=forward, daemon=True).start()
+        request_ids = itertools.count(1)
+
+        def rpc(method, params, *, notification=False):
+            request = {"jsonrpc": "2.0", "method": method, "params": params}
+            if not notification:
+                request["id"] = next(request_ids)
+            proc.stdin.write((json.dumps(request) + "\n").encode())
+            proc.stdin.flush()
+            if notification:
+                return None
+            deadline = time.monotonic() + 60
+            while True:
+                message = json.loads(replies.get(timeout=max(deadline - time.monotonic(), 0.1)))
+                if message.get("id") == request.get("id"):
+                    return message
+
+        try:
+            initialized = rpc(
+                "initialize",
+                {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "pytest", "version": "0"},
+                },
+            )
+            assert initialized["result"]["serverInfo"] == {
+                "name": "deskpricer",
+                "version": version("deskpricer"),
+            }
+            rpc("notifications/initialized", {}, notification=True)
+            listed = rpc("tools/list", {})
+            assert [tool["name"] for tool in listed["result"]["tools"]] == [
+                "price_option",
+                "implied_volatility",
+                "pnl_attribution",
+                "portfolio_greeks",
+            ]
+            called = rpc(
+                "tools/call",
+                {
+                    "name": "price_option",
+                    "arguments": {
+                        "s": 100.0,
+                        "k": 100.0,
+                        "t": 1.0,
+                        "r": 0.05,
+                        "q": 0.0,
+                        "v": 0.25,
+                        "type": "put",
+                        "style": "american",
+                        "calendar": "null",
+                        "valuation_date": "2026-10-12",
+                    },
+                },
+            )
+            result = called["result"]
+            assert not result["isError"]
+            outputs = json.loads(result["content"][0]["text"])["greeks"]["outputs"]
+            assert 7.9 < outputs["price"] < 8.05
+            assert -0.42 < outputs["delta"] < -0.40
+        finally:
+            proc.stdin.close()
+            try:
+                assert proc.wait(timeout=30) == 0
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                raise

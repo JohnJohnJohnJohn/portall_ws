@@ -243,10 +243,10 @@ class TestPnLExplain:
 
 
 class TestCrossGreeksBSMConsistency:
-    def test_vanna_and_volga_match_bsm_closed_form(self):
-        """Numerical cross-greeks must agree with BSM closed-form within 2%."""
+    @pytest.mark.parametrize("option_type", ["call", "put"])
+    def test_vanna_and_volga_match_bsm_closed_form(self, option_type):
+        """A European option's vanna and volga are the BSM closed form, to rounding."""
         from deskpricer.pricing.cross_greeks import compute_cross_greeks
-        from _ql_european_ref import price_european
 
         from _bsm_ref import (
             bs_vanna_per_dollar_per_point,
@@ -254,29 +254,28 @@ class TestCrossGreeksBSMConsistency:
             sync_eval_date,
         )
 
-        s, k, t, r, q, v = 100.0, 100.0, 0.25, 0.05, 0.0, 0.20
+        s, k, r, q, v = 100.0, 100.0, 0.05, 0.0, 0.20
+        t = 91 / 365.0  # whole days on the null calendar, so the engine's T is this t exactly
         val_date = datetime.date(2026, 4, 20)
         with sync_eval_date(val_date):
-            base = price_european(s, k, t, r, q, v, "call", val_date)
             vanna_num, volga_num = compute_cross_greeks(
-                base_price=base.price,
                 s=s,
                 k=k,
                 t=t,
                 r=r,
                 q=q,
                 v=v,
-                option_type="call",
+                option_type=option_type,
                 style="european",
-                engine="analytic",
                 valuation_date=val_date,
+                calendar_name="null",
             )
 
         vanna_bsm = bs_vanna_per_dollar_per_point(s, k, t, r, q, v)
         volga_bsm = bs_volga_per_point_sq(s, k, t, r, q, v)
 
-        assert vanna_num == pytest.approx(vanna_bsm, rel=0.02)
-        assert volga_num == pytest.approx(volga_bsm, rel=0.02)
+        assert vanna_num == pytest.approx(vanna_bsm, rel=1e-9, abs=1e-15)
+        assert volga_num == pytest.approx(volga_bsm, rel=1e-9, abs=1e-18)
 
 
 class TestPortfolioAggregation:

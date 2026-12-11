@@ -52,7 +52,8 @@ TOOL_SPECS: list[dict] = [
             "style (european|american).\n"
             "Optional: b (borrow cost, default 0), engine, steps (american tree, "
             "default 500), valuation_date (ISO, default today), calendar, "
-            "bump_spot_rel / bump_vol_abs / bump_rate_abs (american bump-and-revalue only).\n\n"
+            "bump_vol_abs / bump_rate_abs (american vega / rho bumps; bump_spot_rel is accepted "
+            "but no longer used).\n\n"
             "Returns JSON: "
             '{"greeks":{"meta":{service_version, quantlib_version, engine, valuation_date}, '
             '"inputs":{...}, "outputs":{price, delta, gamma, vega, theta, rho, charm}}}.'
@@ -97,7 +98,8 @@ TOOL_SPECS: list[dict] = [
             "per-unit outputs), "
             "valuation_date_t_minus_1 / valuation_date_t (ISO; both or neither — default "
             "today with 1 calendar day elapsed), method (backward|average for vega/rho), "
-            "cross_greeks (add vanna/volga buckets), calendar, bump_*.\n\n"
+            "cross_greeks (add vanna/volga buckets: closed form for europeans, a PDE grid for "
+            "americans), calendar, bump_vol_abs / bump_rate_abs.\n\n"
             "Theta PnL = theta × calendar_days between valuation dates. "
             "Vega/rho use vol/rate changes in percentage points.\n\n"
             "Returns JSON: "
@@ -120,7 +122,7 @@ TOOL_SPECS: list[dict] = [
             f"{_ENGINE_SUPPORT}\n"
             f"{_CALENDARS}\n\n"
             "Required: legs[] — each leg needs id, qty, s, k, t, r, q, v, type, style "
-            "(plus optional b, engine, steps, calendar, underlying_id, bump_*).\n"
+            "(plus optional b, engine, steps, calendar, underlying_id, bump_vol_abs / bump_rate_abs).\n"
             "Optional: valuation_date (ISO, default today).\n\n"
             "Warns (does not fail) if legs sharing underlying_id have spot prices "
             "diverging by >5%.\n\n"

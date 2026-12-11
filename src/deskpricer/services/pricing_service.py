@@ -87,12 +87,17 @@ def _pnl_pv_kwargs(
 
 
 def _pnl_cg_kwargs(
-    state: _MarketState,
-    params: PnLAttributionGETRequest,
-    valuation_date: date,
-    base_price: float,
+    state: _MarketState, params: PnLAttributionGETRequest, valuation_date: date
 ) -> dict[str, Any]:
-    return {"base_price": base_price, **_pnl_pv_kwargs(state, params, valuation_date)}
+    """Cross-greeks take the contract and market state only: they carry their own grid and stencils."""
+    return {
+        **asdict(state),
+        "k": params.k,
+        "option_type": params.type,
+        "style": params.style,
+        "valuation_date": valuation_date,
+        "calendar_name": params.calendar,
+    }
 
 
 def _price_vanilla_payload(kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -281,10 +286,7 @@ async def run_pnl_attribution(
         _pnl_pv_kwargs(state_t_m1, params, valuation_date_t_minus_1),
     )
     if params.cross_greeks:
-        cg_kwargs = _pnl_cg_kwargs(
-            state_t_m1, params, valuation_date_t_minus_1, greeks_t_minus_1.price
-        )
-        payload = _price_vanilla_payload(cg_kwargs)
+        payload = _price_vanilla_payload(_pnl_cg_kwargs(state_t_m1, params, valuation_date_t_minus_1))
         vanna_t_m1, volga_t_m1 = await run_pricing_task(
             "compute_cross_greeks",
             valuation_date_t_minus_1,
@@ -295,8 +297,7 @@ async def run_pnl_attribution(
         _pnl_pv_kwargs(state_t, params, valuation_date_t),
     )
     if params.cross_greeks and method == "average":
-        cg_kwargs = _pnl_cg_kwargs(state_t, params, valuation_date_t, greeks_t.price)
-        payload = _price_vanilla_payload(cg_kwargs)
+        payload = _price_vanilla_payload(_pnl_cg_kwargs(state_t, params, valuation_date_t))
         vanna_t, volga_t = await run_pricing_task(
             "compute_cross_greeks",
             valuation_date_t,

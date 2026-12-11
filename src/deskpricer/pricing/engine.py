@@ -5,7 +5,7 @@ import math
 from datetime import date
 
 from deskpricer.errors import UnsupportedCombinationError
-from deskpricer.pricing.american import _npv as american_npv, price_american
+from deskpricer.pricing.american import price_american
 from deskpricer.pricing.bsm_fast import price_european_bsm
 from deskpricer.pricing.constants import (
     DEFAULT_BUMP_RATE_ABS,
@@ -13,16 +13,11 @@ from deskpricer.pricing.constants import (
     DEFAULT_BUMP_VOL_ABS,
     DEFAULT_STEPS,
     INSUFFICIENT_STEPS_WARNING_THRESHOLD,
+    MAX_STEPS,
     MIN_RECOMMENDED_STEPS,
     MIN_T_YEARS,
 )
-from deskpricer.pricing.conventions import (
-    DEFAULT_CALENDAR,
-    CalendarLiteral,
-    expiry_from_t,
-    get_calendar,
-    ql_date_from_iso,
-)
+from deskpricer.pricing.conventions import DEFAULT_CALENDAR, CalendarLiteral
 from deskpricer.pricing.equivalence import american_is_european_equivalent
 from deskpricer.schemas import EngineLiteral, GreeksOutput
 
@@ -56,8 +51,9 @@ def warn_if_insufficient_steps(t: float, v: float, steps: int) -> None:
             _warned_insufficient_steps.clear()
         _warned_insufficient_steps.add(key)
         logging.getLogger("deskpricer").warning(
-            "steps=%d may be insufficient for t=%.4f, v=%.2f; gamma/theta accuracy may suffer",
-            steps, t, v,
+            "steps=%d may be insufficient for t=%.4f, v=%.2f (%d steps per year); American prices are coarse,"
+            " use steps >= %d", steps, t, v, int(steps / max(t, 0.05)),
+            min(MAX_STEPS, max(MIN_RECOMMENDED_STEPS, math.ceil(INSUFFICIENT_STEPS_WARNING_THRESHOLD * t))),
         )
 
 
@@ -155,83 +151,6 @@ def price_vanilla(
             bump_vol_abs=bump_vol_abs,
             bump_rate_abs=bump_rate_abs,
             calendar_name=calendar_name,
-        )
-
-    raise UnsupportedCombinationError(f"Unknown style: {style}", field="style")
-
-
-def price_vanilla_npv(
-    s: float,
-    k: float,
-    t: float,
-    r: float,
-    q: float,
-    v: float,
-    option_type: str,
-    style: str,
-    engine: EngineLiteral,
-    valuation_date: date,
-    b: float = 0.0,
-    steps: int = DEFAULT_STEPS,
-    calendar_name: CalendarLiteral = DEFAULT_CALENDAR,
-) -> float:
-    """Price-only fast path: returns just the NPV (no Greeks).
-
-    Used by cross_greeks, which needs only the price at each bumped scenario
-    but was previously calling ``price_vanilla`` (computing all 7 Greeks and
-    discarding 6 of them).  For Americans this avoids ~10x extra tree builds.
-    """
-    if option_type not in ("call", "put"):
-        raise UnsupportedCombinationError(
-            f"option_type must be 'call' or 'put'; got {option_type}",
-            field="type",
-        )
-    for name, val in (("s", s), ("k", k), ("t", t), ("r", r), ("q", q), ("b", b), ("v", v)):
-        if not math.isfinite(val):
-            raise UnsupportedCombinationError(f"{name} must be a finite number", field=name)
-    if t < 0:
-        raise UnsupportedCombinationError("time to expiry must be non-negative", field="t")
-    effective_t = max(t, MIN_T_YEARS)
-
-    if style == "european":
-        if engine != "analytic":
-            raise UnsupportedCombinationError(
-                f"European style only supports analytic engine; got {engine}",
-                field="engine",
-            )
-        # European NPV is cheap (16µs via erf-based BSM); reuse the full path
-        # to guarantee bit-identical results with price_vanilla.
-        return price_european_bsm(
-            s, k, effective_t, r, q, v, option_type, valuation_date,
-            b=b, calendar_name=calendar_name,
-        ).price
-
-    if style == "american":
-        if engine == "analytic":
-            raise UnsupportedCombinationError(
-                "American style does not support analytic engine",
-                field="engine",
-            )
-        # For the NPV-only path, American-equivalent reroute uses the same BSM
-        # path as the full-Greeks version to guarantee identical pricing.
-        if american_is_european_equivalent(option_type, r, q, b):
-            return price_european_bsm(
-                s, k, effective_t, r, q, v, option_type, valuation_date,
-                b=b, calendar_name=calendar_name,
-            ).price
-        ql_engine = ENGINE_MAP.get(engine)
-        if ql_engine is None:
-            raise UnsupportedCombinationError(
-                f"Unknown engine {engine} for american style",
-                field="engine",
-            )
-        warn_if_insufficient_steps(effective_t, v, steps)
-        # Lean single-NPV call path; no bump-and-revalue needed here.
-        ql_date = ql_date_from_iso(valuation_date)
-        calendar = get_calendar(calendar_name)
-        expiry_date = expiry_from_t(ql_date, effective_t, calendar)
-        return american_npv(
-            s, k, r, q, v, option_type, ql_date, expiry_date, steps, ql_engine, calendar, b=b
         )
 
     raise UnsupportedCombinationError(f"Unknown style: {style}", field="style")

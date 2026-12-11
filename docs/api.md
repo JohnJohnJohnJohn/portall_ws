@@ -36,7 +36,7 @@ Version metadata.
 **Response (XML):**
 ```xml
 <version>
-  <service>3.5.0</service>
+  <service>3.6.0</service>
   <quantlib>1.42.1</quantlib>
   <python>3.12.7</python>
 </version>
@@ -60,12 +60,12 @@ Price a single vanilla option and return Greeks.
 | `type` | `call` / `put` | Yes | Option type |
 | `style` | `european` / `american` | Yes | Option style |
 | `engine` | enum | No | `analytic`, `binomial_crr`, `binomial_jr`. Default: `analytic` for European, `binomial_crr` for American |
-| `steps` | int (10–5000) | No | Lattice steps actually built — the same parameter, with the same default of 500, on every endpoint. An explicit value is used as given. Ignored for European options. |
+| `steps` | int (10–5000) | No | Lattice steps requested — the same parameter, with the same default of 500, on every endpoint. Used as given, except that it is widened by 2–18 steps, keeping its parity, on the few expiry days where QuantLib's time grid would stop short of the maturity (about 2 % of days at 500 steps). Ignored for European options and for American cross-greeks. |
 | `calendar` | enum | No | `hong_kong`, `us_nyse`, `us_settlement`, `united_kingdom`, `null`. Default: `hong_kong` |
 | `valuation_date` | ISO date | No | Defaults to today |
-| `bump_spot_rel` | float | No | Relative spot bump for bump-and-revalue Greeks. Default: 0.01 |
-| `bump_vol_abs` | float | No | Absolute vol bump. Default: 0.001 |
-| `bump_rate_abs` | float | No | Absolute rate bump. Default: 0.001 |
+| `bump_spot_rel` | float | No | Accepted for backward compatibility and **no longer used**: delta, gamma, theta and charm do not depend on a spot bump. Default: 0.01 |
+| `bump_vol_abs` | float | No | Absolute vol bump for the American vega (per 1 vol point). Default: 0.005 (0.5 vol points) |
+| `bump_rate_abs` | float | No | Absolute rate bump for the American rho (per 1 rate point). Default: 0.001 |
 
 #### Default Engine Selection
 
@@ -100,18 +100,18 @@ Price a single vanilla option and return Greeks.
 >
 > **Unit-basis note**: All values in `<outputs>` are **per unit** (qty = 1).  The pricer prices one contract at a time and does not model position sizing.  Quantity scaling is the caller's responsibility.
 >
-> **Step count**: `steps` is the lattice step count actually built — 500 by default, the same parameter with the same meaning on every endpoint, and an explicit value is used as given. A `/greeks` price fed to `/impliedvol` therefore inverts back to the input vol — at the default and at any explicit `steps`. Cost scales linearly: ≈55 ms per American leg with full Greeks at 500 steps. A warning is logged when steps are likely insufficient: fewer than 100 steps, or fewer than 50 per year of maturity (the default beyond 10 years). See `CONVENTIONS.md §4.1`.
+> **Step count**: `steps` is the lattice step count — 500 by default, the same parameter with the same meaning on every endpoint, used as given except for a widening of 2–18 steps on expiry days where QuantLib's time grid would stop short of the maturity (without it the American price is wrong by up to 0.6 % and every Greek that compares two maturities inherits the jump). A `/greeks` price fed to `/impliedvol` therefore inverts back to the input vol — at the default and at any explicit `steps`. Cost scales with steps squared: ≈11 ms per American leg with full Greeks at 500 steps, ≈110 ms at 2000. A warning is logged when steps are likely insufficient: fewer than 100 steps, or fewer than 50 per year of maturity (the default beyond 10 years); it names the count to use. See `CONVENTIONS.md §4.1`.
 >
-> **American theta/charm accuracy**: Theta and charm for American options use Richardson extrapolation (combining values at N and 2N binomial steps) to cancel the leading discretisation error.  See `CONVENTIONS.md §4.1`.  When expiry sits at `valuation_date + 1` (any `t` up to 1.5 days), one calendar day *is* the rest of the option's life, so theta is `intrinsic − price` and charm is `0` — the same convention as the European path.
+> **How the American Greeks are taken**: delta is the lattice engine's own, from the first step of the tree; gamma is a second difference over three lattices that share their nodes, so the lattice's alignment error cancels; theta and charm are the one-calendar-day change, read from the engine's own instantaneous theta and delta on the expiry lattice and on one a day earlier (theta is their mean, charm the difference of the deltas). When expiry sits at `valuation_date + 1` (any `t` up to 1.5 days), one calendar day *is* the rest of the option's life, so theta is `intrinsic − price` and charm is `0` — the same convention as the European path. An in-the-money American that the lattice prices at its exercise value is exercised now: delta is reported as ±1 and every other Greek as 0.
 >
-> **Accuracy guidance for Americans (measured — see `docs/numerical_analysis.md`)**: price/delta/vega converge like O(1/N) and the 500-step default keeps price error ≤ 1.6e-3 against a converged reference.  **Gamma** from a lattice is good to about one significant digit and is bump-dependent; use `steps ≥ 2000` for gamma-sensitive work.  With `binomial_jr`, price/vega/delta are fine but **theta/charm are unreliable at any step count** (oscillate ±20 % across N; the Richardson extrapolation is tuned for CRR).  Cross-greeks (`vanna`/`volga`) on a non-rerouted American need `steps ≥ 2000`; below that volga is lattice noise and a warning is logged.
+> **Accuracy guidance for Americans (measured at 500 steps against a finite-difference reference — see `docs/numerical_analysis_report.md` §13)**: the *price* is within 2 bp of spot at worst. **Delta, gamma, vega and rho** are within about 0.1 % at the median and 0.4–1.6 % at the 90th percentile. **Theta and charm** are within 0.2 % and 1 % at the median, 0.5 % and 4.5 % at the 90th percentile. **Vega and rho** carry up to 5 % in the wings. Less reliable, and to be read with care: (1) options within about a day of their early-exercise boundary, where theta, charm and the price itself are uncertain at the 1e-3 level; (2) week-long at-the-money options, whose theta carries a 0.3 % bias; (3) the CRR engine at low volatility, which is biased low within about five times `|r − q − b|·√(T/steps)` (0.2 % for a one-year option at r = 5 %) and refused below it with a message that names `binomial_jr` or more steps; (4) maturities beyond about 20 years at the default step count (−0.1 % at 30 years): raise `steps`. Raising `steps` reduces all of these except (1) and (2). The full list of what remains is in `docs/numerical_analysis.md`.
 
 #### Response (XML)
 
 ```xml
 <greeks>
   <meta>
-    <service_version>3.5.0</service_version>
+    <service_version>3.6.0</service_version>
     <quantlib_version>1.42.1</quantlib_version>
     <engine>analytic</engine>
     <valuation_date>2026-04-22</valuation_date>
@@ -132,7 +132,7 @@ Price a single vanilla option and return Greeks.
     <delta>0.374319</delta>
     <gamma>0.034621</gamma>
     <vega>0.187806</vega>
-    <theta>-0.037672</theta>
+    <theta>-0.026058</theta>
     <rho>0.085719</rho>
     <charm>-0.001205</charm>
   </outputs>
@@ -176,30 +176,30 @@ Bulk endpoint for book-level aggregation.
 ```json
 {
   "meta": {
-    "service_version": "3.5.0",
+    "service_version": "3.6.0",
     "quantlib_version": "1.42.1"
   },
   "legs": [
     {
       "id": "L1",
       "engine": "analytic",
-      "price": 2.667973,
-      "delta": 0.374319,
-      "gamma": 0.034621,
-      "vega": 0.187806,
-      "theta": -0.037672,
-      "rho": 0.085719,
-      "charm": -0.001205
+      "price": 2.693934,
+      "delta": 0.375509,
+      "gamma": 0.034463,
+      "vega": 0.18903,
+      "theta": -0.025961,
+      "rho": 0.086904,
+      "charm": -0.001189
     }
   ],
   "aggregate": {
-    "price": 26.67973,
-    "delta": 3.74319,
-    "gamma": 0.34621,
-    "vega": 1.87806,
-    "theta": -0.26009,
-    "rho": 0.85719,
-    "charm": -0.01205
+    "price": 26.93934,
+    "delta": 3.755086,
+    "gamma": 0.344634,
+    "vega": 1.890295,
+    "theta": -0.259609,
+    "rho": 0.869036,
+    "charm": -0.011895
   }
 }
 ```
@@ -213,7 +213,7 @@ Aggregate = Σ qty × per-leg Greek (including price).
 ```xml
 <portfolio>
   <meta>
-    <service_version>3.5.0</service_version>
+    <service_version>3.6.0</service_version>
     <quantlib_version>1.42.1</quantlib_version>
     <valuation_date>2026-04-22</valuation_date>
   </meta>
@@ -221,23 +221,23 @@ Aggregate = Σ qty × per-leg Greek (including price).
     <leg>
       <id>L1</id>
       <engine>analytic</engine>
-      <price>2.667973</price>
-      <delta>0.374319</delta>
-      <gamma>0.034621</gamma>
-      <vega>0.187806</vega>
-      <theta>-0.026009</theta>
-      <rho>0.085719</rho>
-      <charm>-0.001205</charm>
+      <price>2.693934</price>
+      <delta>0.375509</delta>
+      <gamma>0.034463</gamma>
+      <vega>0.18903</vega>
+      <theta>-0.025961</theta>
+      <rho>0.086904</rho>
+      <charm>-0.001189</charm>
     </leg>
   </legs>
   <aggregate>
-    <price>26.67973</price>
-    <delta>3.74319</delta>
-    <gamma>0.34621</gamma>
-    <vega>1.87806</vega>
-    <theta>-0.37532</theta>
-    <rho>0.85719</rho>
-    <charm>-0.01189</charm>
+    <price>26.93934</price>
+    <delta>3.755086</delta>
+    <gamma>0.344634</gamma>
+    <vega>1.890295</vega>
+    <theta>-0.259609</theta>
+    <rho>0.869036</rho>
+    <charm>-0.011895</charm>
   </aggregate>
 </portfolio>
 ```
@@ -255,7 +255,7 @@ Solve for implied volatility given an observed market price.
 > feed calibration. Every response reports `vega_at_iv` so the caller can test
 > this directly (see **Outputs** below), and the service logs a structured
 > `ill-conditioned` warning below the same 0.01 threshold; the solve still
-> succeeds. See `docs/numerical_analysis.md` §4.4 for the measured table.
+> succeeds. See `docs/numerical_analysis_report.md` §8.1 for the measured table.
 
 > **Reroute**: an American whose early-exercise right is provably worthless
 > (see `/v1/greeks` above) is inverted on the same closed form `/greeks` uses,
@@ -319,7 +319,7 @@ Solve for implied volatility given an observed market price.
 ```xml
 <impliedvol>
   <meta>
-    <service_version>3.5.0</service_version>
+    <service_version>3.6.0</service_version>
     <quantlib_version>1.42.1</quantlib_version>
     <engine>analytic</engine>
     <valuation_date>2026-04-22</valuation_date>
@@ -337,7 +337,7 @@ Solve for implied volatility given an observed market price.
   </inputs>
   <outputs>
     <implied_vol>0.199986</implied_vol>
-    <npv_at_iv>6.316673</npv_at_iv>
+    <npv_at_iv>6.316672</npv_at_iv>
     <vega_at_iv>0.275315</vega_at_iv>
   </outputs>
 </impliedvol>
@@ -357,7 +357,7 @@ Solve for implied volatility given an observed market price.
 {
   "impliedvol": {
     "meta": {
-      "service_version": "3.5.0", "quantlib_version": "1.42.1", "engine": "binomial_crr",
+      "service_version": "3.6.0", "quantlib_version": "1.42.1", "engine": "binomial_crr",
       "valuation_date": "2026-10-12", "fallback": "european"
     },
     "inputs": {
@@ -379,6 +379,8 @@ That is the HKEX settlement case: an 80-strike put with the stock at 56.80 canno
 >
 > Supplying a non-zero `b` shifts the bounds through the effective carry `q + b`.
 > An American `price` below immediate-exercise value that *is* valid for a European option is rejected with the same message plus the hint `european_fallback=true`; with that argument set it is solved as a European and labelled (see **Outputs**).
+>
+> **A `/greeks` price at the American floor**: a lattice-priced American whose early-exercise premium is zero is priced by `/greeks` at its floor minus the lattice's own discretisation error. `/impliedvol` accepts such a price — up to about `0.05·S/steps` below the floor — and returns the volatility at which the lattice reproduces it, or refuses with the no-arbitrage message if it cannot. The answer is then identified only loosely (a 10 % input returns 9.99 %); `vega_at_iv` near 0 is the signal.
 - If the Brent solver fails to converge, returns `400 INVALID_INPUT`.
 - If a tree-priced American's price implies a vol outside what the lattice can resolve at this `steps`, returns `400 INVALID_INPUT` naming the vol window and suggesting more steps (see "Lattice limits" above).
 - A price exactly at an American's early-exercise value has no unique vol; the endpoint returns the lattice's minimum vol rather than an error.
@@ -414,12 +416,12 @@ Decompose option PnL into delta, gamma, vega, theta, rho, vanna, volga, and resi
 | `method` | `backward` / `average` | No | Greeks averaging method. Default: `backward` |
 | `cross_greeks` | bool | No | Include vanna/volga. Default: `false` |
 | `engine` | enum | No | Pricing engine |
-| `steps` | int (10–5000) | No | Lattice steps actually built. Default: 500 — the same parameter on every endpoint. |
+| `steps` | int (10–5000) | No | Lattice steps requested. Default: 500 — the same parameter on every endpoint. Used for the first-order Greeks and theta of lattice-priced Americans; the cross-greeks do not depend on it. |
 | `valuation_date_t_minus_1` | ISO date | No | Defaults to today if both dates omitted |
 | `valuation_date_t` | ISO date | No | Defaults to today if both dates omitted |
-| `bump_spot_rel` | float | No | Relative spot bump. Default: 0.01 |
-| `bump_vol_abs` | float | No | Absolute vol bump. Default: 0.001 |
-| `bump_rate_abs` | float | No | Absolute rate bump. Default: 0.001 |
+| `bump_spot_rel` | float | No | Accepted for backward compatibility and no longer used. Default: 0.01 |
+| `bump_vol_abs` | float | No | Absolute vol bump for the American vega (per 1 vol point). Default: 0.005 (0.5 vol points) |
+| `bump_rate_abs` | float | No | Absolute rate bump for the American rho (per 1 rate point). Default: 0.001 |
 | `calendar` | enum | No | `hong_kong`, `us_nyse`, `us_settlement`, `united_kingdom`, `null`. Default: `hong_kong` |
 
 #### Cross-Greeks (`cross_greeks=true`)
@@ -431,18 +433,18 @@ When `cross_greeks=true`, the PnL attribution adds two second-order terms that c
 | `vanna_pnl` | Vanna × ΔS × Δvol_points, where `ΔS = S_t − S_{t−1}` in dollars | Large simultaneous spot and vol moves (e.g. a rally with vol crush) |
 | `volga_pnl` | ½ × Volga × (Δvol_points)² | Large vol-of-vol moves |
 
-**Computation**: Vanna (∂²V/∂S∂σ) and volga (∂²V/∂σ²) are computed via uniform finite differences using the same bump conventions as the main Greeks (`bump_spot_rel=0.01`, `bump_vol_abs=0.001`).  `method=average` averages the cross-Greeks at t−1 and t; `method=backward` uses t−1 only.
+**Computation**: For European options, and for Americans rerouted to the closed form, vanna (∂²V/∂S∂σ) and volga (∂²V/∂σ²) are the Black-Scholes closed form. For other Americans they come from QuantLib's finite-difference solver (800 × 400 grid), which has no lattice nodes: vanna is the change in the solver's delta across a ±0.5 vol-point bump, volga the second difference of its prices across ±1 vol-point. They do not depend on `steps` or on the bump parameters. `method=average` averages the cross-Greeks at t−1 and t; `method=backward` uses t−1 only.
 
-> **Vol bump and low vol**: the vol bump is capped at 50 % of the current vol so the down-bumped vol stays positive (a warning is logged when the cap engages). Separately, the request is rejected with `422` when `v ≤ bump_vol_abs` while `cross_greeks=true` — stricter than the runtime cap needs: with the default 0.1 vol-point bump it only rejects an option priced at ≤ 0.1 vol-points of vol.
+> **Vol bump and low vol**: `bump_vol_abs` is capped at 50 % of the current vol so the down-bumped vol stays positive (a warning is logged when the cap engages). A request with `v` at or below `bump_vol_abs` is accepted.
 >
-> **Americans**: vanna/volga on an American priced on a lattice are only trustworthy with `steps ≥ 2000`; below that volga is lattice noise (measured 4000× off at 500 steps) and a warning is logged. Americans rerouted to the closed form are exact and do not warn.
+> **Americans**: measured against a finite-difference reference at the default, vanna is within 0.12 % / 0.50 % (median / p90) and volga within 0.11 % / 0.59 % on puts, with tails of 9 % and 4 % where the true value is small; calls are tighter. A non-rerouted American costs about 75 ms per request with `cross_greeks=true` (the grid is solved five times at each of the two states), against about 11 ms without. Volga is least reliable where it changes sign, between d1 = 0 and d2 = 0 around the forward.
 
 #### Response (XML)
 
 ```xml
 <pnl_attribution>
   <meta>
-    <service_version>3.5.0</service_version>
+    <service_version>3.6.0</service_version>
     <quantlib_version>1.42.1</quantlib_version>
     <valuation_date_t_minus_1>2026-04-19</valuation_date_t_minus_1>
     <valuation_date_t>2026-04-20</valuation_date_t>
@@ -469,18 +471,18 @@ When `cross_greeks=true`, the PnL attribution adds two second-order terms that c
     <cross_greeks>true</cross_greeks>
   </inputs>
   <outputs>
-    <price_t_minus_1>2.288743</price_t_minus_1>
-    <price_t>3.448862</price_t>
-    <actual_pnl>11.601</actual_pnl>
-    <delta_pnl>7.125</delta_pnl>
-    <gamma_pnl>0.744</gamma_pnl>
-    <vega_pnl>3.710</vega_pnl>
-    <theta_pnl>-0.333</theta_pnl>
+    <price_t_minus_1>2.311703911</price_t_minus_1>
+    <price_t>3.476348765</price_t>
+    <actual_pnl>1.164644854</actual_pnl>
+    <delta_pnl>0.714937703</delta_pnl>
+    <gamma_pnl>0.074091605</gamma_pnl>
+    <vega_pnl>0.373502887</vega_pnl>
+    <theta_pnl>-0.022960779</theta_pnl>
     <rho_pnl>0.0</rho_pnl>
-    <vanna_pnl>0.343</vanna_pnl>
-    <volga_pnl>0.031</volga_pnl>
-    <explained_pnl>11.621</explained_pnl>
-    <residual_pnl>-0.020</residual_pnl>
+    <vanna_pnl>0.034281901</vanna_pnl>
+    <volga_pnl>0.003101434</volga_pnl>
+    <explained_pnl>1.176954751</explained_pnl>
+    <residual_pnl>-0.012309897</residual_pnl>
   </outputs>
 </pnl_attribution>
 ```
